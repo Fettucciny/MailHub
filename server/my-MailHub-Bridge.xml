@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>MailHub-Bridge</Name>
+  <Repository>local/mailhub-bridge:latest</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <MyIP/>
+  <MyMAC/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <ReadMe/>
+  <Overview>MailHub API: serves the mail in MailHub-Thunderbird to the MailHub Windows app (port 8790, through the Cloudflare tunnel). Built locally by MailHub's deploy script; don't update it from Docker Hub.</Overview>
+  <Category>Productivity: Network:Other</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <Requires/>
+  <Config Name="API" Target="8790" Default="8790" Mode="tcp" Description="MailHub API (token required)" Type="Port" Display="always" Required="true" Mask="false">8790</Config>
+  <Config Name="Add-on link" Target="8791" Default="172.17.0.1:8791" Mode="tcp" Description="Thunderbird's add-on connects here (Docker network only)" Type="Port" Display="advanced" Required="true" Mask="false">172.17.0.1:8791</Config>
+  <Config Name="Data" Target="/data" Default="" Mode="rw" Description="Bridge secrets" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/mailhub/bridge</Config>
+  <Config Name="Thunderbird add-ons" Target="/xpi" Default="" Mode="rw" Description="Thunderbird profile's extensions folder" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/mailhub/thunderbird/profile/extensions</Config>
+  <Config Name="TZ" Target="TZ" Default="America/Chicago" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">America/Chicago</Config>
+  <TailscaleStateDir/>
+</Container>
