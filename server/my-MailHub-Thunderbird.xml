@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>MailHub-Thunderbird</Name>
+  <Repository>jlesage/thunderbird:latest</Repository>
+  <Registry>https://hub.docker.com/r/jlesage/thunderbird</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <MyMAC/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/jlesage/docker-thunderbird</Support>
+  <Project>https://www.thunderbird.net</Project>
+  <ReadMe/>
+  <Overview>MailHub mail engine: Thunderbird holds every mail account and keeps it synced. Sign accounts in through the web GUI (LAN only). The MailHub bridge reads and acts on mail through the MailHub extension.</Overview>
+  <Category>Productivity: Network:Other</Category>
+  <WebUI>http://[IP]:[PORT:5800]/</WebUI>
+  <TemplateURL/>
+  <Icon>https://raw.githubusercontent.com/jlesage/docker-templates/master/jlesage/images/thunderbird-icon.png</Icon>
+  <ExtraParams>--restart=unless-stopped --shm-size=512m</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <Requires/>
+  <Config Name="Web GUI" Target="5800" Default="5800" Mode="tcp" Description="Thunderbird in the browser (LAN only, never through the tunnel)" Type="Port" Display="always" Required="true" Mask="false">5800</Config>
+  <Config Name="Config" Target="/config" Default="" Mode="rw" Description="Thunderbird profile and settings" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/mailhub/thunderbird</Config>
+  <Config Name="USER_ID" Target="USER_ID" Default="99" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="GROUP_ID" Target="GROUP_ID" Default="100" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="TZ" Target="TZ" Default="America/Chicago" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">America/Chicago</Config>
+  <Config Name="KEEP_APP_RUNNING" Target="KEEP_APP_RUNNING" Default="1" Mode="" Description="Restart Thunderbird if it closes" Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+  <Config Name="ENABLE_CJK_FONT" Target="ENABLE_CJK_FONT" Default="1" Mode="" Description="Chinese folder names and mail" Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+  <Config Name="DISPLAY_WIDTH" Target="DISPLAY_WIDTH" Default="1600" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">1600</Config>
+  <Config Name="DISPLAY_HEIGHT" Target="DISPLAY_HEIGHT" Default="1000" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">1000</Config>
+  <TailscaleStateDir/>
+</Container>
