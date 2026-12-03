@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><body><iframe id="f" style="width:390px;height:844px;border:0"></iframe><pre id="out"></pre><script>
+// TEST INSTANCE ONLY: loads the app at phone width and reports elements wider than the screen.
+const q = new URLSearchParams(location.search);
+fetch("/api/login", {method: "POST", headers: {"X-MailHub": "1", "Content-Type": "application/json"},
+  body: JSON.stringify({username: "alice", password: "alice-mailhub-1"})}).then(() => {
+  const f = document.getElementById("f");
+  f.src = "/" + (q.get("then") || "");
+  setTimeout(() => {
+    const d = f.contentDocument, out = [];
+    for (const el of d.querySelectorAll("body *")) {
+      const r = el.getBoundingClientRect();
+      if (r.right > 391 && r.width > 0) out.push(`${el.tagName}.${el.className} w=${Math.round(r.width)} right=${Math.round(r.right)}`);
+    }
+    const fr = d.querySelector(".mail-frame");
+    if (fr) out.push("frame doc scrollWidth=" + fr.contentDocument.documentElement.scrollWidth + " clientWidth=" + fr.clientWidth);
+    document.getElementById("out").textContent = out.slice(0, 25).join("\n") || "nothing overflows";
+  }, 6000);
+});
+</script>

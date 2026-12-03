@@ -1,0 +1,812 @@
+// MailHub web GUI (also the UI of the Windows, macOS and iOS apps). No build step, no frameworks.
+// Mail content is never put into innerHTML here: messages render in a sandboxed iframe served with a
+// script-blocking Content-Security-Policy.
+
+const $app = document.getElementById("app");
+const S = {
+  me: null, info: null, accounts: [], view: "inbox", viewName: "All inboxes", list: [], more: false,
+  loading: false, sel: new Set(), current: null, search: "", collapsed: new Set(JSON.parse(localStorage.collapsed || "[]")),
+};
+
+// ------------------------------------------------------------------ app shells (Windows/macOS: Tauri, iOS: native)
+const TAURI = window.__TAURI__;
+const IOS = window.webkit?.messageHandlers?.mailhub;
+const native = {
+  available: !!(TAURI?.core || IOS),
+  post(msg) { try { IOS.postMessage(msg); } catch { /* not in the iOS app */ } },
+  notify(title, body, messageId) {
+    if (IOS) return this.post({ type: "notify", title, body, message: messageId || null });
+    if (TAURI?.notification) return TAURI.notification.sendNotification({ title, body });
+    if ("Notification" in window && Notification.permission === "granted") {
+      const n = new Notification(title, { body, icon: "/static/icon-192.png", tag: "mailhub" });
+      n.onclick = () => { window.focus(); if (messageId) location.hash = "m=" + messageId; };
+    }
+  },
+  badge(count) {
+    if (IOS) this.post({ type: "badge", count });
+    else if (TAURI?.core) TAURI.core.invoke("set_badge", { count }).catch(() => {});
+  },
+  open(url) {
+    if (IOS) this.post({ type: "open", url });
+    else if (TAURI?.opener) TAURI.opener.openUrl(url).catch(() => window.open(url, "_blank", "noopener"));
+    else window.open(url, "_blank", "noopener");
+  },
+  askNotifications() {
+    if (IOS) return this.post({ type: "askNotifications" });
+    if (TAURI?.notification) {
+      TAURI.notification.isPermissionGranted().then((ok) => ok || TAURI.notification.requestPermission()).catch(() => {});
+      return;
+    }
+    if ("Notification" in window && Notification.permission === "default") {
+      const ask = () => { Notification.requestPermission(); document.removeEventListener("click", ask); };
+      document.addEventListener("click", ask);
+    }
+  },
+  changeServer() {
+    if (IOS) this.post({ type: "changeServer" });
+    else if (TAURI?.core) TAURI.core.invoke("change_server").catch(fail);
+  },
+};
+
+// ------------------------------------------------------------------ helpers
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+    else if (k === "html") el.innerHTML = v; // only ever used with our own static markup (icons)
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+const ICONS = {
+  inbox: '<path d="M3 13h4l2 3h6l2-3h4M5 5h14l2 8v6H3v-6z"/>',
+  send: '<path d="M4 12 20 4l-6 16-3-7z"/>', sent: '<path d="M4 12 20 4l-6 16-3-7z"/>',
+  drafts: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', archive: '<path d="M3 5h18v4H3zM5 9v10h14V9M10 13h4"/>',
+  junk: '<path d="M12 3 2 20h20zM12 10v4M12 17v.5"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  folder: '<path d="M3 6h6l2 2h10v11H3z"/>', star: '<path d="m12 3 2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4 6.5 20.3l1-6.2L3 9.7l6.2-.9z"/>',
+  unread: '<circle cx="12" cy="12" r="5"/>', search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4-4"/>',
+  reply: '<path d="M10 8 4 13l6 5M4 13h10a6 6 0 0 1 6 6"/>', replyall: '<path d="M11 8 5 13l6 5M7 8l-5 5 5 5M5 13h9a6 6 0 0 1 6 6"/>',
+  forward: '<path d="m14 8 6 5-6 5M20 13H10a6 6 0 0 0-6 6"/>', more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+  back: '<path d="M15 5 8 12l7 7"/>', menu: '<path d="M4 7h16M4 12h16M4 17h16"/>', settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
+  clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7"/>',
+  check: '<path d="m5 12 5 5 9-10"/>', shield: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>', move: '<path d="M3 6h6l2 2h10v11H3zM10 13h6M13 10l3 3-3 3"/>',
+  logout: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>', pen: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>',
+};
+const icon = (name) => h("span", { html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ICONS.folder}</svg>`, style: { display: "inline-flex" } });
+
+async function api(method, path, body) {
+  const opt = { method, headers: { "X-MailHub": "1" }, credentials: "same-origin" };
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  let data = null;
+  try { data = await r.json(); } catch { /* not json */ }
+  if (r.status === 401 && path !== "/api/login") { S.me = null; boot(); throw new Error("Signed out"); }
+  if (!r.ok) throw new Error((data && data.error) || `${r.status} ${r.statusText}`);
+  return data;
+}
+
+function toast(text, opts = {}) {
+  const el = h("div", { class: "toast" + (opts.error ? " err" : "") }, h("span", {}, text));
+  if (opts.undo) el.append(h("button", { onclick: async () => { el.remove(); try { await opts.undo(); toast("Undone"); } catch (e) { toast(e.message, { error: true }); } } }, "Undo"));
+  document.getElementById("toasts").append(el);
+  setTimeout(() => el.remove(), opts.undo ? 9000 : opts.error ? 7000 : 3500);
+}
+const fail = (e) => toast(e.message || String(e), { error: true });
+
+const COLORS = ["#e5484d", "#f76b15", "#ffb224", "#30a46c", "#12a594", "#0090ff", "#3e63dd", "#8e4ec6", "#d6409f", "#978365"];
+function avatar(name, addr, cls = "av") {
+  const key = (addr || name || "?").toLowerCase();
+  let n = 0; for (const c of key) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  const letter = ((name || addr || "?").replace(/["'<]/g, "").trim()[0] || "?").toUpperCase();
+  return h("div", { class: cls, style: { background: COLORS[n % COLORS.length] } }, letter);
+}
+
+function fmtDate(ts, long = false) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000), now = new Date();
+  if (long) return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  if (now - d < 6 * 86400e3) return d.toLocaleDateString(undefined, { weekday: "short" });
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return d.toLocaleDateString();
+}
+const fmtSize = (n) => n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : n > 1e3 ? Math.round(n / 1e3) + " KB" : n + " B";
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const isMobile = () => matchMedia("(max-width: 760px)").matches;
+
+function closeMenus() { document.querySelectorAll(".menu").forEach((m) => m.remove()); }
+function popup(anchor, items) {
+  closeMenus();
+  const r = anchor.getBoundingClientRect();
+  const m = h("div", { class: "menu" });
+  for (const it of items) {
+    if (it === "-") { m.append(h("div", { class: "sep" })); continue; }
+    m.append(h("div", { onclick: () => { closeMenus(); it.run(); } }, it.label));
+  }
+  document.body.append(m);
+  const left = Math.min(r.left, innerWidth - m.offsetWidth - 8);
+  const top = r.bottom + m.offsetHeight > innerHeight ? Math.max(8, r.top - m.offsetHeight) : r.bottom + 4;
+  Object.assign(m.style, { left: left + "px", top: top + "px" });
+  setTimeout(() => document.addEventListener("click", closeMenus, { once: true }), 0);
+}
+
+// ------------------------------------------------------------------ boot, setup, login
+async function boot() {
+  try { S.info = await (await fetch("/api/state", { credentials: "same-origin" })).json(); }
+  catch { $app.replaceChildren(h("div", { class: "splash" }, "Can't reach the MailHub server")); setTimeout(boot, 5000); return; }
+  S.me = S.info.user;
+  if (S.info.setup_needed) return showSetup();
+  if (!S.me) return showLogin();
+  showMain();
+}
+
+function authForm(title, sub, fields, button, submit) {
+  const err = h("div", { class: "error" });
+  const inputs = {};
+  const form = h("form", { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = ""; btn.disabled = true;
+    try { await submit(Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, v.value]))); }
+    catch (ex) { err.textContent = ex.message; } finally { btn.disabled = false; }
+  } },
+  h("h1", {}, title), h("p", {}, sub),
+  fields.map(([name, label, type]) => h("label", { class: "field" }, h("span", {}, label),
+    inputs[name] = h("input", { type, name, autocomplete: name === "password" ? "current-password" : name, required: true }))),
+  err);
+  const btn = h("button", { class: "btn primary", type: "submit" }, button);
+  form.append(btn);
+  $app.replaceChildren(h("div", { class: "auth" }, form));
+  form.querySelector("input").focus();
+}
+
+function showSetup() {
+  if (!S.info.setup_allowed) {
+    $app.replaceChildren(h("div", { class: "auth" }, h("form", {}, h("h1", {}, "MailHub isn't set up yet"),
+      h("p", {}, "Open MailHub from your home network to create the first (admin) account."))));
+    return;
+  }
+  authForm("Welcome to MailHub", "Create the first account. It will be the household admin.",
+    [["display", "Your name", "text"], ["username", "Username", "text"], ["password", "Password (8+ characters)", "password"]],
+    "Create account", async (v) => { await api("POST", "/api/setup", v); boot(); });
+}
+
+function showLogin() {
+  authForm("MailHub", "Sign in to your household mail.", [["username", "Username", "text"], ["password", "Password", "password"]],
+    "Sign in", async (v) => {
+      const r = await api("POST", "/api/login", v);
+      if (window.__TAURI__ && r.token) localStorage.mhToken = "1";
+      boot();
+    });
+}
+
+// ------------------------------------------------------------------ main layout
+let $nav, $list, $listScroll, $reader, $shell, $title, $searchInput;
+
+function showMain() {
+  $searchInput = h("input", { type: "search", placeholder: "Search mail", value: S.search,
+    oninput: debounce((e) => { S.search = e.target.value.trim(); loadList(); }, 300) });
+  const top = h("div", { class: "topbar" },
+    h("button", { class: "icon-btn mobile-only", onclick: () => setMobile("m-nav"), title: "Folders" }, icon("menu")),
+    h("div", { class: "brand desktop-only" }, h("img", { src: "/static/icon.svg", alt: "" }), "MailHub"),
+    h("div", { class: "search" }, icon("search"), $searchInput),
+    h("div", { class: "spacer desktop-only" }),
+    h("button", { class: "icon-btn mobile-only", onclick: () => compose({}), title: "New message" }, icon("pen")),
+    h("button", { class: "icon-btn", title: "Settings", onclick: () => settings() }, icon("settings")));
+  $nav = h("div", { class: "nav" });
+  $title = h("h2", {});
+  $listScroll = h("div", { class: "list-scroll", onscroll: onListScroll });
+  $list = h("div", { class: "list" }, h("div", { class: "list-head" }, $title,
+    h("button", { class: "icon-btn", title: "Mark all read", onclick: markAllRead }, icon("check")),
+    h("button", { class: "icon-btn", title: "Refresh", onclick: () => { loadFolders(); loadList(); } }, icon("refresh"))), $listScroll);
+  $reader = h("div", { class: "reader" }, h("div", { class: "reader-empty" }, "Select a message"));
+  $shell = h("div", { class: "shell" }, top, $nav, $list, $reader);
+  $app.replaceChildren($shell);
+  loadFolders();
+  loadList();
+  connectEvents();
+  askNotifications();
+  openFromHash();
+}
+
+// Deep links: #m=<id> opens a message (used by notifications), #settings[=tab], #compose
+function openFromHash() {
+  const hsh = location.hash.slice(1);
+  if (!hsh) return;
+  history.replaceState(null, "", location.pathname);
+  const [k, v] = hsh.split("=");
+  if (k === "m" && +v) { S.sel = new Set([+v]); openMessage(+v); }
+  else if (k === "settings") settings(v || "accounts");
+  else if (k === "compose") compose({});
+}
+window.addEventListener("hashchange", () => { if (S.me && $shell) openFromHash(); });
+
+function setMobile(mode) {
+  $shell.classList.remove("m-nav", "m-read");
+  if (mode) $shell.classList.add(mode);
+}
+
+// ------------------------------------------------------------------ folders
+async function loadFolders() {
+  try { S.accounts = await api("GET", "/api/folders"); } catch (e) { return fail(e); }
+  renderNav();
+}
+
+const VIEWS = [["inbox", "All inboxes", "inbox"], ["unread", "Unread", "unread"], ["flagged", "Flagged", "star"], ["junk", "All junk", "junk"]];
+
+function renderNav() {
+  const totalUnread = S.accounts.flatMap((a) => a.folders).filter((f) => f.special === "inbox").reduce((n, f) => n + f.unread, 0);
+  const items = [h("button", { class: "btn primary compose desktop-only", onclick: () => compose({}) }, "New message")];
+  for (const [id, name, ic] of VIEWS) {
+    items.push(navItem(ic, name, id === "inbox" ? totalUnread : 0, S.view === id, () => openView(id, name), id === "junk"));
+  }
+  if (!S.accounts.length) {
+    items.push(h("div", { class: "help", style: { padding: "12px" } }, "No mail accounts yet. ",
+      h("a", { href: "#", onclick: (e) => { e.preventDefault(); settings("accounts"); } }, "Add one")));
+  }
+  for (const a of S.accounts) {
+    const collapsed = S.collapsed.has(a.id);
+    const box = h("div", { class: "nav-acct" + (collapsed ? " collapsed" : "") },
+      h("div", { class: "nav-acct-head", title: `${a.label} · ${a.status}`, onclick: () => {
+        collapsed ? S.collapsed.delete(a.id) : S.collapsed.add(a.id);
+        localStorage.collapsed = JSON.stringify([...S.collapsed]); renderNav();
+      } }, h("span", { class: "dot status-" + a.status }), h("span", { class: "em" }, a.email)));
+    if (a.error && a.status !== "ok") box.append(h("div", { class: "acct-error", onclick: () => settings("accounts") }, a.error));
+    const fl = h("div", { class: "nav-folders" });
+    for (const f of a.folders) {
+      const depth = f.delim ? f.path.split(f.delim).length - 1 - (f.path.startsWith("[Gmail]") ? 1 : 0) : 0;
+      const special = f.special === "noselect" ? null : f.special;
+      const el = navItem(special || "folder", f.special === "inbox" ? "Inbox" : f.name, f.unread, String(S.view) === String(f.id),
+        f.special === "noselect" ? null : () => openView(f.id, `${f.special === "inbox" ? "Inbox" : f.name} · ${a.email}`),
+        f.special === "junk" || f.special === "trash" || f.special === "sent" || f.special === "drafts");
+      el.style.paddingLeft = 10 + depth * 14 + "px";
+      if (f.special === "noselect") el.classList.add("noselect");
+      fl.append(el);
+    }
+    box.append(fl);
+    items.push(box);
+  }
+  $nav.replaceChildren(...items);
+  document.title = totalUnread ? `(${totalUnread}) MailHub` : "MailHub";
+  if (totalUnread !== S.lastBadge) { S.lastBadge = totalUnread; native.badge(totalUnread); }
+}
+
+function navItem(ic, name, count, active, onclick, quiet) {
+  return h("div", { class: "nav-item" + (active ? " active" : ""), onclick }, icon(ic), h("span", { class: "name" }, name),
+    count ? h("span", { class: "count" + (quiet ? " junk" : "") }, count) : null);
+}
+
+function openView(id, name) {
+  S.view = id; S.viewName = name; S.search = ""; $searchInput.value = "";
+  renderNav(); loadList(); setMobile(null);
+}
+
+// ------------------------------------------------------------------ message list
+async function loadList(append = false) {
+  if (S.loading && append) return;
+  S.loading = true;
+  const keep = append ? null : $listScroll.scrollTop;
+  try {
+    let r;
+    if (S.search) {
+      r = await api("GET", `/api/search?q=${encodeURIComponent(S.search)}`);
+      $title.textContent = `Search: ${S.search}`;
+    } else {
+      let url = `/api/messages?folder=${S.view}&limit=60`;
+      const last = S.list[S.list.length - 1];
+      if (append && last) url += `&before_date=${last.date}&before_id=${last.id}`;
+      r = await api("GET", url);
+      $title.textContent = S.viewName;
+    }
+    S.list = append ? S.list.concat(r.messages) : r.messages;
+    S.more = r.more;
+    renderList();
+    if (keep != null) $listScroll.scrollTop = keep;
+  } catch (e) { fail(e); } finally { S.loading = false; }
+}
+
+function onListScroll() {
+  if (S.more && !S.loading && $listScroll.scrollTop + $listScroll.clientHeight > $listScroll.scrollHeight - 400) loadList(true);
+}
+
+function renderList() {
+  if (!S.list.length) {
+    $listScroll.replaceChildren(h("div", { class: "list-empty" }, S.search ? "No matches" : "Nothing here"));
+    return;
+  }
+  const frag = S.list.map((m) => {
+    const note = m.spam_note || "";
+    const badge = note.startsWith("rescue") ? h("span", { class: "badge", title: note }, "Rescued from junk")
+      : note.startsWith("junk") ? h("span", { class: "badge junk", title: note }, "Moved to junk")
+      : note.startsWith("suggest-rescue") ? h("span", { class: "badge", title: note }, "Probably not spam") : null;
+    const sentView = /sent|drafts/.test(folderOf(m.folder_id)?.special || "");
+    const who = sentView ? "To: " + (m.to.map((t) => t.name || t.email).join(", ") || "(no recipient)") : (m.from_name || m.from || "(unknown)");
+    return h("div", {
+      class: "msg" + (m.seen ? "" : " unread") + (S.sel.has(m.id) ? " sel" : ""), "data-id": m.id,
+      onclick: (e) => clickMessage(e, m), oncontextmenu: (e) => { e.preventDefault(); clickMessage({}, m, true); messageMenu(e.target, m); },
+    }, avatar(sentView ? m.to[0]?.name : m.from_name, sentView ? m.to[0]?.email : m.from),
+    h("div", { class: "from" }, who), h("div", { class: "date" }, fmtDate(m.date),
+      h("span", { class: "marks" }, m.has_att ? icon("clip") : null, m.flagged ? h("span", { class: "flag-on" }, icon("star")) : null)),
+    h("div", { class: "subj" }, badge, m.subject || "(no subject)"), h("div", { class: "snip" }, m.snippet));
+  });
+  if (S.more) frag.push(h("div", { class: "list-more" }, "Loading more…"));
+  $listScroll.replaceChildren(...frag);
+}
+
+function folderOf(fid) {
+  for (const a of S.accounts) for (const f of a.folders) if (f.id === fid) return f;
+  return null;
+}
+function accountOf(aid) { return S.accounts.find((a) => a.id === aid); }
+
+let lastClicked = null;
+function clickMessage(e, m, keepSel) {
+  if (e.shiftKey && lastClicked != null) {
+    const ids = S.list.map((x) => x.id);
+    const [a, b] = [ids.indexOf(lastClicked), ids.indexOf(m.id)].sort((x, y) => x - y);
+    ids.slice(a, b + 1).forEach((id) => S.sel.add(id));
+    renderList(); return;
+  }
+  if (e.ctrlKey || e.metaKey) {
+    S.sel.has(m.id) ? S.sel.delete(m.id) : S.sel.add(m.id);
+    lastClicked = m.id; renderList(); return;
+  }
+  if (keepSel && S.sel.has(m.id)) return;
+  S.sel = new Set([m.id]); lastClicked = m.id;
+  renderList();
+  openMessage(m.id);
+}
+
+function selectedIds() { return S.sel.size ? [...S.sel] : S.current ? [S.current.id] : []; }
+
+// ------------------------------------------------------------------ reader
+let readTimer;
+async function openMessage(id) {
+  clearTimeout(readTimer);
+  setMobile("m-read");
+  $reader.replaceChildren(h("div", { class: "reader-empty" }, "Loading…"));
+  let m;
+  try { m = await api("GET", `/api/messages/${id}`); } catch (e) { $reader.replaceChildren(h("div", { class: "reader-empty" }, e.message)); return; }
+  if (!S.sel.has(id)) return;
+  S.current = m;
+  renderReader(m);
+  if (!m.seen) readTimer = setTimeout(() => act("read", [id], { quiet: true }), 800);
+}
+
+function renderReader(m) {
+  const isJunk = m.folder_special === "junk";
+  const bar = h("div", { class: "reader-bar" },
+    h("button", { class: "icon-btn mobile-only", onclick: () => setMobile(null) }, icon("back")),
+    h("button", { class: "icon-btn", title: "Reply (R)", onclick: () => compose({ mode: "reply", msg: m }) }, icon("reply"), h("span", { class: "desktop-only" }, "Reply")),
+    h("button", { class: "icon-btn", title: "Reply all", onclick: () => compose({ mode: "replyall", msg: m }) }, icon("replyall")),
+    h("button", { class: "icon-btn", title: "Forward", onclick: () => compose({ mode: "forward", msg: m }) }, icon("forward")),
+    h("button", { class: "icon-btn", title: "Archive (E)", onclick: () => act("archive") }, icon("archive")),
+    h("button", { class: "icon-btn", title: "Delete (Del)", onclick: () => act("delete") }, icon("trash")),
+    isJunk ? h("button", { class: "icon-btn", title: "Not spam", onclick: () => act("notspam") }, icon("shield"), "Not spam")
+      : h("button", { class: "icon-btn", title: "Spam", onclick: () => act("spam") }, icon("junk")),
+    h("button", { class: "icon-btn", title: "Move", onclick: (e) => moveMenu(e.currentTarget, m) }, icon("move")),
+    h("button", { class: "icon-btn", title: "More", onclick: (e) => messageMenu(e.currentTarget, m) }, icon("more")));
+  const to = (m.to || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(", ");
+  const cc = (m.cc || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(", ");
+  const head = h("div", { class: "reader-head" }, h("h1", {}, m.subject || "(no subject)"),
+    h("div", { class: "reader-from" }, avatar(m.from_name, m.from),
+      h("div", { class: "who" }, h("b", {}, m.from_name || m.from), m.from_name ? h("span", { class: "addr" }, m.from) : null,
+        h("div", { class: "meta" }, "To: ", to || "—", cc ? ` · Cc: ${cc}` : ""),
+        h("div", { class: "meta" }, `${m.folder_name} · ${m.account_email}`)),
+      h("div", { class: "when" }, fmtDate(m.date, true))));
+  const parts = [bar, head];
+  if (m.spam_note && !m.spam_note.startsWith("suggest")) parts.push(h("div", { class: "spam-note" }, "MailHub spam filter: ", m.spam_note.replace(/^\w+: /, (s) => s.startsWith("rescue") ? "rescued from junk because " : "moved to junk because ")));
+  if (m.attachments.length) {
+    parts.push(h("div", { class: "atts" }, m.attachments.map((a) => h("a", { class: "att", href: `/api/messages/${m.id}/att/${a.index}?download=1`, download: a.name, title: a.name },
+      icon("clip"), h("span", { class: "n" }, a.name), h("span", { class: "s" }, fmtSize(a.size))))));
+  }
+  const frame = h("iframe", { class: "mail-frame", sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
+    referrerpolicy: "no-referrer", src: `/api/messages/${m.id}/body`, title: "Message" });
+  frame.addEventListener("load", () => fitFrame(frame));
+  parts.push(h("div", { class: "frame-wrap" }, frame));
+  $reader.replaceChildren(...parts);
+  $reader.scrollTop = 0;
+}
+
+function fitFrame(frame) {
+  try {
+    const doc = frame.contentDocument;
+    if (!doc) return;
+    if (!doc.querySelector("meta[name=color-scheme]")) doc.documentElement.style.colorScheme = "light";
+    doc.documentElement.style.overflowY = "hidden";
+    const fit = () => { frame.style.height = Math.max(200, doc.documentElement.scrollHeight, doc.body?.scrollHeight || 0) + 4 + "px"; };
+    fit();
+    doc.querySelectorAll("img").forEach((img) => img.addEventListener("load", fit));
+    new ResizeObserver(fit).observe(doc.body || doc.documentElement);
+    // links open outside (base target=_blank is in the document; also intercept for the desktop app)
+    doc.addEventListener("click", (e) => {
+      const a = e.target.closest && e.target.closest("a[href]");
+      if (!a) return;
+      const url = a.href;
+      if (/^mailto:/i.test(url)) { e.preventDefault(); compose({ to: decodeURIComponent(url.slice(7).split("?")[0]) }); }
+      else if (native.available && /^https?:/i.test(url)) { e.preventDefault(); native.open(url); }
+    });
+  } catch { /* cross-origin: shouldn't happen */ }
+}
+
+function moveMenu(anchor, m) {
+  const a = accountOf(m.account_id);
+  if (!a) return;
+  popup(anchor, a.folders.filter((f) => f.special !== "noselect" && f.id !== m.folder_id)
+    .map((f) => ({ label: f.path, run: () => act("move", null, { folder_id: f.id, label: `Moved to ${f.name}` }) })));
+}
+
+function messageMenu(anchor, m) {
+  popup(anchor, [
+    { label: m.seen ? "Mark as unread" : "Mark as read", run: () => act(m.seen ? "unread" : "read") },
+    { label: m.flagged ? "Remove flag" : "Flag", run: () => act(m.flagged ? "unflag" : "flag") },
+    "-",
+    { label: "Move to…", run: () => moveMenu(anchor, m) },
+    { label: "Delete permanently", run: () => { if (confirm("Delete permanently? This can't be undone.")) act("delete", null, { permanently: true }); } },
+    "-",
+    { label: "Download original (.eml)", run: () => { location.href = `/api/messages/${m.id}/raw`; } },
+  ]);
+}
+
+// ------------------------------------------------------------------ actions
+const ACT_LABEL = { archive: "Archived", delete: "Deleted", spam: "Moved to junk", notspam: "Moved to inbox", move: "Moved" };
+
+async function act(action, ids, opts = {}) {
+  ids = ids || selectedIds();
+  if (!ids.length) return;
+  const removes = ["archive", "delete", "spam", "notspam", "move"].includes(action);
+  const prev = S.list.slice();
+  if (removes) {
+    const idx = S.list.findIndex((m) => ids.includes(m.id));
+    S.list = S.list.filter((m) => !ids.includes(m.id));
+    S.sel.clear();
+    renderList();
+    const next = S.list[Math.min(idx, S.list.length - 1)];
+    if (next && !isMobile() && S.current && ids.includes(S.current.id)) { S.sel.add(next.id); renderList(); openMessage(next.id); }
+    else { S.current = null; $reader.replaceChildren(h("div", { class: "reader-empty" }, "Select a message")); setMobile(null); }
+  } else {
+    for (const m of S.list) if (ids.includes(m.id)) {
+      if (action === "read") m.seen = true; if (action === "unread") m.seen = false;
+      if (action === "flag") m.flagged = true; if (action === "unflag") m.flagged = false;
+    }
+    if (S.current && ids.includes(S.current.id)) {
+      if (action === "read" || action === "unread") S.current.seen = action === "read";
+      if (action === "flag" || action === "unflag") S.current.flagged = action === "flag";
+    }
+    renderList();
+  }
+  try {
+    const r = await api("POST", "/api/actions", { action, ids, ...opts });
+    if (r.undo) toast(opts.label || `${ACT_LABEL[action] || "Done"}${ids.length > 1 ? ` (${ids.length})` : ""}`,
+      { undo: async () => { await api("POST", "/api/undo", { token: r.undo }); loadList(); loadFolders(); } });
+    else if (!opts.quiet && removes) toast(ACT_LABEL[action] || "Done");
+    loadFolders();
+  } catch (e) { S.list = prev; renderList(); fail(e); }
+}
+
+async function markAllRead() {
+  const ids = S.list.filter((m) => !m.seen).map((m) => m.id);
+  if (ids.length) act("read", ids);
+}
+
+// ------------------------------------------------------------------ compose
+async function compose({ mode, msg, to }) {
+  if (!S.accounts.length) { toast("Add a mail account first"); settings("accounts"); return; }
+  let q = null;
+  if (msg) { try { q = await api("GET", `/api/messages/${msg.id}/quote`); } catch (e) { return fail(e); } }
+  const fromSel = h("select", {}, S.accounts.map((a) => h("option", { value: a.id }, `${a.name} <${a.email}>`)));
+  if (q) fromSel.value = q.account_id;
+  else if (S.current) fromSel.value = S.current.account_id;
+  const fmt = (lst) => lst.map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(", ");
+  const toIn = h("input", { type: "text", value: to || (q && mode !== "forward" ? fmt(q.reply_to) : "") });
+  const ccIn = h("input", { type: "text", value: q && mode === "replyall" ? fmt(q.reply_all_cc) : "" });
+  const bccIn = h("input", { type: "text" });
+  const pre = { reply: "Re: ", replyall: "Re: ", forward: "Fwd: " }[mode] || "";
+  const subj = q ? (new RegExp("^" + pre.trim().replace(":", "\\s*:"), "i").test(q.subject) ? q.subject : pre + q.subject) : "";
+  const subjIn = h("input", { type: "text", value: subj });
+  const editor = h("div", { class: "editor", contenteditable: "true" });
+  editor.append(h("br"));
+  let quoted = null;
+  if (q) {
+    // quoted original: rendered in a sandboxed frame-less container with scripts already stripped server side.
+    quoted = h("div", { class: "quoted", contenteditable: "true" });
+    const tpl = document.createElement("template");
+    tpl.innerHTML = mode === "forward" ? q.forward_html : q.reply_html; // inert: template content never runs scripts
+    // <style>/<link>/<base> would restyle or redirect the whole app page, so the quote keeps inline styles only
+    tpl.content.querySelectorAll("script, style, link, base, meta, title, iframe, frame, object, embed, form, input, button, textarea, select").forEach((n) => n.remove());
+    tpl.content.querySelectorAll("*").forEach((n) => [...n.attributes].forEach((at) => { if (/^on/i.test(at.name) || /^\s*javascript:/i.test(at.value)) n.removeAttribute(at.name); }));
+    quoted.append(tpl.content);
+  }
+  const files = [];
+  const chips = h("div", { class: "chips" });
+  const fwdAtts = mode === "forward" && q?.attachments?.length;
+  let includeFwd = !!fwdAtts;
+  const renderChips = () => {
+    chips.replaceChildren(
+      ...(fwdAtts && includeFwd ? q.attachments.map((a) => h("span", { class: "chip" }, a.name, h("button", { onclick: () => { includeFwd = false; renderChips(); } }, "×"))) : []),
+      ...files.map((f, i) => h("span", { class: "chip" }, `${f.name} (${fmtSize(f.size)})`, h("button", { onclick: () => { files.splice(i, 1); renderChips(); } }, "×"))));
+  };
+  const fileIn = h("input", { type: "file", multiple: true, style: { display: "none" }, onchange: () => { files.push(...fileIn.files); fileIn.value = ""; renderChips(); } });
+  renderChips();
+  const err = h("div", { class: "error" });
+  const showCc = mode === "replyall" && ccIn.value;
+  const ccRow = h("div", { class: "crow", style: { display: showCc ? "" : "none" } }, h("span", {}, "Cc"), ccIn);
+  const bccRow = h("div", { class: "crow", style: { display: "none" } }, h("span", {}, "Bcc"), bccIn);
+  const cmd = (c, v) => () => { editor.focus(); document.execCommand(c, false, v); };
+  const sendBtn = h("button", { class: "btn primary", onclick: send }, "Send");
+  const overlay = h("div", { class: "overlay" }, h("div", { class: "modal" },
+    h("div", { class: "modal-head" }, h("h3", {}, { reply: "Reply", replyall: "Reply all", forward: "Forward" }[mode] || "New message"),
+      h("button", { class: "icon-btn", onclick: close, title: "Discard" }, icon("close"))),
+    h("div", { class: "modal-body" },
+      h("div", { class: "crow" }, h("span", {}, "From"), fromSel),
+      h("div", { class: "crow" }, h("span", {}, "To"), toIn,
+        h("button", { class: "icon-btn", onclick: () => { ccRow.style.display = ""; bccRow.style.display = ""; } }, "Cc/Bcc")),
+      ccRow, bccRow,
+      h("div", { class: "crow" }, h("span", {}, "Subject"), subjIn),
+      h("div", { class: "toolbar" },
+        h("button", { class: "icon-btn", onclick: cmd("bold"), title: "Bold" }, h("b", {}, "B")),
+        h("button", { class: "icon-btn", onclick: cmd("italic"), title: "Italic" }, h("i", {}, "I")),
+        h("button", { class: "icon-btn", onclick: cmd("underline"), title: "Underline" }, h("u", {}, "U")),
+        h("button", { class: "icon-btn", onclick: cmd("insertUnorderedList"), title: "List" }, "• List"),
+        h("button", { class: "icon-btn", onclick: () => { const u = prompt("Link address"); if (u) cmd("createLink", u)(); }, title: "Link" }, "Link"),
+        h("button", { class: "icon-btn", onclick: () => fileIn.click(), title: "Attach" }, icon("clip"), "Attach"), fileIn),
+      chips, editor, quoted),
+    h("div", { class: "modal-foot" }, err, h("div", { class: "spacer" }),
+      h("button", { class: "btn", onclick: close }, "Discard"), sendBtn)));
+  document.body.append(overlay);
+  (toIn.value ? editor : toIn).focus();
+  overlay.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); if (e.key === "Escape") close(); });
+
+  function close() { overlay.remove(); }
+  async function send() {
+    err.textContent = "";
+    sendBtn.disabled = true; sendBtn.textContent = "Sending…";
+    try {
+      const atts = await Promise.all(files.map((f) => new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res({ name: f.name, type: f.type || "application/octet-stream", data: r.result.split(",")[1] });
+        r.onerror = rej; r.readAsDataURL(f);
+      })));
+      const html = editor.innerHTML + (quoted ? "<br>" + quoted.innerHTML : "");
+      await api("POST", "/api/send", {
+        account_id: +fromSel.value, to: toIn.value, cc: ccIn.value, bcc: bccIn.value, subject: subjIn.value, html,
+        reply_to_id: mode === "reply" || mode === "replyall" ? msg.id : null,
+        forward_of: mode === "forward" ? msg.id : null, include_attachments: includeFwd, attachments: atts,
+      });
+      close(); toast("Sent");
+    } catch (e) { err.textContent = e.message; sendBtn.disabled = false; sendBtn.textContent = "Send"; }
+  }
+}
+
+// ------------------------------------------------------------------ settings
+async function settings(tab = "accounts") {
+  const body = h("div", { class: "modal-body" });
+  const tabs = [["accounts", "Mail accounts"], ["spam", "Spam filter"], ["profile", "Profile"]];
+  if (S.me.is_admin) tabs.push(["household", "Household"], ["server", "Server"]);
+  const tabBar = h("div", { class: "tabs" });
+  const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } }, h("div", { class: "modal" },
+    h("div", { class: "modal-head" }, h("h3", {}, "Settings"), h("button", { class: "icon-btn", onclick: () => close() }, icon("close"))),
+    tabBar, body,
+    h("div", { class: "modal-foot" }, h("span", { class: "help" }, `Signed in as ${S.me.display} (${S.me.username})`), h("div", { class: "spacer" }),
+      native.available ? h("button", { class: "btn", onclick: () => native.changeServer() }, "Change server") : null,
+      h("button", { class: "btn", onclick: async () => { await api("POST", "/api/logout"); location.reload(); } }, icon("logout"), " Sign out"))));
+  document.body.append(overlay);
+  const close = () => { overlay.remove(); loadFolders(); };
+  const show = (t) => {
+    tabBar.replaceChildren(...tabs.map(([id, name]) => h("div", { class: "tab" + (id === t ? " active" : ""), onclick: () => show(id) }, name)));
+    body.replaceChildren(h("div", { class: "help" }, "Loading…"));
+    ({ accounts: tabAccounts, spam: tabSpam, profile: tabProfile, household: tabHousehold, server: tabServer })[t](body, () => show(t));
+  };
+  show(tab);
+}
+
+async function tabAccounts(body, reload) {
+  const list = await api("GET", "/api/accounts");
+  const rows = h("div", { class: "rows" }, list.map((a) => h("div", {},
+    h("span", { class: "dot status-" + a.status, style: { width: "10px", height: "10px", borderRadius: "50%", display: "inline-block" } }),
+    h("div", { class: "grow" }, h("div", {}, a.email), h("div", { class: "sub" }, `${a.label} · ${a.status}${a.error ? " · " + a.error : ""}`)),
+    a.kind === "microsoft" ? h("button", { class: "btn", onclick: () => addMicrosoft(body, a.preset, reload) }, "Sign in again")
+      : h("button", { class: "btn", onclick: () => changeSecret(a, reload) }, "Password"),
+    h("button", { class: "btn danger", onclick: async () => {
+      if (!confirm(`Remove ${a.email} from MailHub? Mail stays on the provider's server.`)) return;
+      try { await api("DELETE", `/api/accounts/${a.id}`); reload(); } catch (e) { fail(e); }
+    } }, "Remove"))));
+  const presets = h("div", { class: "presets" }, Object.entries(S.info.presets).map(([id, p]) =>
+    h("button", { class: "preset", onclick: () => p.kind === "microsoft" ? addMicrosoft(body, id, reload) : addImap(body, id, p, reload) },
+      h("b", {}, p.label), h("div", { class: "sub help" }, p.kind === "microsoft" ? "Microsoft sign-in" : p.secret_label))));
+  body.replaceChildren(list.length ? rows : h("p", { class: "help" }, "No accounts yet."), h("h4", {}, "Add an account"), presets);
+}
+
+function addImap(body, id, p, reload) {
+  const f = {};
+  const err = h("div", { class: "error" });
+  const custom = id === "custom";
+  const btn = h("button", { class: "btn primary", type: "submit" }, "Add account");
+  const form = h("form", { onsubmit: async (e) => {
+    e.preventDefault(); err.textContent = ""; btn.disabled = true; btn.textContent = "Checking sign-in…";
+    try {
+      const v = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]));
+      await api("POST", "/api/accounts", { preset: id, ...v });
+      toast("Account added. Mail is syncing."); reload(); loadFolders();
+    } catch (ex) { err.textContent = ex.message; btn.disabled = false; btn.textContent = "Add account"; }
+  } }, h("h4", {}, `Add ${p.label}`),
+  p.help ? h("p", { class: "help" }, p.help, " ", p.help_url ? h("a", { href: p.help_url, target: "_blank", rel: "noopener" }, "Open") : null) : null,
+  h("label", { class: "field" }, h("span", {}, "Email address"), f.email = h("input", { type: "email", required: true })),
+  h("label", { class: "field" }, h("span", {}, "Your name (shown to recipients)"), f.name = h("input", { type: "text", value: S.me.display })),
+  h("label", { class: "field" }, h("span", {}, p.secret_label || "Password"), f.secret = h("input", { type: "password", required: true, autocomplete: "off" })),
+  custom ? [
+    h("label", { class: "field" }, h("span", {}, "IMAP server"), f.imap_host = h("input", { type: "text", required: true })),
+    h("label", { class: "field" }, h("span", {}, "IMAP port (SSL)"), f.imap_port = h("input", { type: "text", value: "993" })),
+    h("label", { class: "field" }, h("span", {}, "SMTP server"), f.smtp_host = h("input", { type: "text", required: true })),
+    h("label", { class: "field" }, h("span", {}, "SMTP port"), f.smtp_port = h("input", { type: "text", value: "465" })),
+    h("label", { class: "field" }, h("span", {}, "SMTP security"), f.smtp_tls = h("select", {}, h("option", { value: "ssl" }, "SSL/TLS (465)"), h("option", { value: "starttls" }, "STARTTLS (587)"))),
+    h("label", { class: "field" }, h("span", {}, "User name (if not the address)"), f.username = h("input", { type: "text" })),
+  ] : null,
+  err, h("div", { style: { display: "flex", gap: "8px" } }, btn, h("button", { class: "btn", type: "button", onclick: reload }, "Cancel")));
+  body.replaceChildren(form);
+  f.email.focus();
+}
+
+async function addMicrosoft(body, preset, reload) {
+  body.replaceChildren(h("p", { class: "help" }, "Contacting Microsoft…"));
+  let r;
+  try { r = await api("POST", "/api/accounts/microsoft", { preset }); }
+  catch (e) { body.replaceChildren(h("p", { class: "error" }, e.message), h("button", { class: "btn", onclick: reload }, "Back")); return; }
+  const status = h("p", { class: "help" }, "Waiting for you to finish signing in…");
+  body.replaceChildren(h("h4", {}, `Sign in with Microsoft (${S.info.presets[preset].label})`),
+    h("p", {}, "1. Open ", h("a", { href: r.verification_uri, target: "_blank", rel: "noopener" }, r.verification_uri), " (on any device)."),
+    h("p", {}, "2. Enter this code, then sign in to the mail account:"), h("div", { class: "code-box" }, r.user_code),
+    status, h("button", { class: "btn", onclick: () => { stop = true; reload(); } }, "Cancel"));
+  if (native.available) native.open(r.verification_uri);
+  let stop = false;
+  while (!stop) {
+    await new Promise((res) => setTimeout(res, 3000));
+    if (!document.body.contains(status)) return;
+    let s;
+    try { s = await api("GET", `/api/accounts/microsoft/${r.flow}`); } catch (e) { status.textContent = e.message; return; }
+    if (s.state === "done") { toast("Account added. Mail is syncing."); reload(); loadFolders(); return; }
+    if (s.state === "error") { status.className = "error"; status.textContent = s.error; return; }
+  }
+}
+
+function changeSecret(a, reload) {
+  const v = prompt(`New ${S.info.presets[a.preset]?.secret_label || "password"} for ${a.email}`);
+  if (!v) return;
+  api("PATCH", `/api/accounts/${a.id}`, { secret: v }).then(() => { toast("Updated"); reload(); }).catch(fail);
+}
+
+async function tabSpam(body, reload) {
+  const r = await api("GET", "/api/spam");
+  const st = r.status;
+  const mode = h("select", { onchange: async () => { await api("PATCH", "/api/me", { spam_mode: mode.value }); S.me.spam_mode = mode.value; toast("Saved"); } },
+    h("option", { value: "auto" }, "Act automatically (rescue from junk, move spam to junk)"),
+    h("option", { value: "off" }, "Off (only show suggestions)"));
+  mode.value = r.mode;
+  const rows = h("div", { class: "rows" }, r.log.map((l) => h("div", {},
+    h("div", { class: "grow" }, h("div", {}, `${l.action === "rescue" ? "Rescued" : "Moved to junk"}: ${l.subject || "(no subject)"}`),
+      h("div", { class: "sub" }, `${l.from_addr} · ${l.reason} · ${new Date(l.ts * 1000).toLocaleString()}`)),
+    l.undone ? h("span", { class: "help" }, "Undone") : h("button", { class: "btn", onclick: async () => {
+      try { await api("POST", "/api/spam/undo", { log_id: l.id }); toast("Undone. The filter will learn from this."); reload(); loadList(); } catch (e) { fail(e); }
+    } }, "Undo"))));
+  body.replaceChildren(
+    h("p", { class: "help" }, "MailHub checks every new message, including what Gmail, Outlook and QQ put in Junk, and learns from your mail and from every Spam / Not spam you click. It runs on the home server's GPU."),
+    h("label", { class: "field" }, h("span", {}, "Mode"), mode),
+    h("div", { class: "kv" },
+      h("span", {}, "Model service"), h("span", {}, st.service === false ? "offline (sender rules still work)" : st.service ? "running" : "not used yet"),
+      h("span", {}, "Your model"), h("span", {}, st.trained ? `trained on ${st.ham} good and ${st.spam} spam mails${st.ready ? "" : " (still learning: acts on senders only)"}` : "not trained yet")),
+    h("h4", {}, "Recent actions"), r.log.length ? rows : h("p", { class: "help" }, "Nothing yet."));
+}
+
+async function tabProfile(body) {
+  const old = h("input", { type: "password", autocomplete: "current-password" });
+  const nw = h("input", { type: "password", autocomplete: "new-password" });
+  const name = h("input", { type: "text", value: S.me.display });
+  body.replaceChildren(
+    h("label", { class: "field" }, h("span", {}, "Display name"), name),
+    h("button", { class: "btn", onclick: () => api("PATCH", "/api/me", { display: name.value }).then(() => { S.me.display = name.value; toast("Saved"); }).catch(fail) }, "Save name"),
+    h("h4", {}, "Change password"),
+    h("label", { class: "field" }, h("span", {}, "Current password"), old),
+    h("label", { class: "field" }, h("span", {}, "New password (8+ characters)"), nw),
+    h("button", { class: "btn", onclick: () => api("POST", "/api/me/password", { old: old.value, new: nw.value }).then(() => { old.value = nw.value = ""; toast("Password changed. Other devices were signed out."); }).catch(fail) }, "Change password"));
+}
+
+async function tabHousehold(body, reload) {
+  const users = await api("GET", "/api/users");
+  const f = { display: h("input", { type: "text" }), username: h("input", { type: "text" }), password: h("input", { type: "password", autocomplete: "new-password" }) };
+  const admin = h("input", { type: "checkbox" });
+  body.replaceChildren(
+    h("p", { class: "help" }, "Everyone in the household gets their own MailHub login and adds their own mail accounts. Nobody can see another person's mail."),
+    h("div", { class: "rows" }, users.map((u) => h("div", {},
+      h("div", { class: "grow" }, h("div", {}, `${u.display} (${u.username})`), h("div", { class: "sub" }, `${u.accounts} mail account(s)${u.is_admin ? " · admin" : ""}`)),
+      h("button", { class: "btn", onclick: () => { const p = prompt(`New password for ${u.username} (8+ characters)`); if (p) api("POST", `/api/users/${u.id}/password`, { password: p }).then(() => toast("Password set")).catch(fail); } }, "Set password"),
+      u.id === S.me.id ? null : h("button", { class: "btn danger", onclick: () => { if (confirm(`Delete ${u.username} and their MailHub data? Their mail stays with their providers.`)) api("DELETE", `/api/users/${u.id}`).then(reload).catch(fail); } }, "Delete")))),
+    h("h4", {}, "Add a person"),
+    h("label", { class: "field" }, h("span", {}, "Name"), f.display),
+    h("label", { class: "field" }, h("span", {}, "Username"), f.username),
+    h("label", { class: "field" }, h("span", {}, "Password (8+ characters)"), f.password),
+    h("label", { style: { display: "flex", gap: "8px", alignItems: "center", margin: "8px 0" } }, admin, "Household admin"),
+    h("button", { class: "btn primary", onclick: () => api("POST", "/api/users", { display: f.display.value, username: f.username.value, password: f.password.value, is_admin: admin.checked }).then(() => { toast("Added"); reload(); }).catch(fail) }, "Add person"));
+}
+
+async function tabServer(body) {
+  const s = await api("GET", "/api/admin/settings");
+  const cid = h("input", { type: "text", value: s.ms_client_id || "", placeholder: "00000000-0000-0000-0000-000000000000" });
+  body.replaceChildren(
+    h("h4", {}, "Microsoft sign-in (Outlook.com, Hotmail, Illinois)"),
+    h("p", { class: "help" }, "Paste the Application (client) ID of MailHub's app registration in Azure. See SETUP-MICROSOFT.md in the MailHub folder."),
+    h("label", { class: "field" }, h("span", {}, "Application (client) ID"), cid),
+    h("button", { class: "btn primary", onclick: () => api("POST", "/api/admin/settings", { ms_client_id: cid.value }).then(() => { S.info.ms_configured = !!cid.value; toast("Saved"); }).catch(fail) }, "Save"));
+}
+
+// ------------------------------------------------------------------ live updates and notifications
+let ws, wsRetry = 1000;
+const refreshSoon = debounce(() => { loadFolders(); if (!S.search) loadList(); }, 700);
+
+function connectEvents() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(`${proto}//${location.host}/api/events`);
+  ws.onopen = () => { wsRetry = 1000; };
+  ws.onmessage = (e) => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === "new") notify(ev);
+    if (ev.type === "spam") toast(`${ev.action === "rescue" ? "Rescued from junk" : "Moved to junk"}: ${ev.subject || ev.from}`);
+    refreshSoon();
+  };
+  const mine = ws;
+  ws.onclose = () => { if (S.me && ws === mine) setTimeout(() => { if (ws === mine) connectEvents(); }, wsRetry = Math.min(wsRetry * 2, 30000)); };
+}
+
+function askNotifications() { native.askNotifications(); }
+
+function notify(ev) {
+  const first = ev.items[0] || {};
+  const title = ev.count > 1 ? `${ev.count} new messages` : (first.from || "New message");
+  const bodyText = ev.count > 1 ? ev.items.map((i) => `${i.from}: ${i.subject}`).join("\n") : (first.subject || "");
+  if (document.hasFocus() && document.visibilityState === "visible") return;
+  native.notify(title, bodyText, ev.count === 1 ? first.id : null);
+}
+
+// Back from sleep or from the background (laptop lid, phone app switch): the socket may be dead without
+// having noticed, so reconnect and refresh.
+function resume() {
+  if (!S.me || !$shell) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) { try { ws?.close(); } catch { /* already closed */ } connectEvents(); }
+  refreshSoon();
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") resume(); });
+window.addEventListener("mailhub-resume", resume);
+window.addEventListener("online", resume);
+
+// ------------------------------------------------------------------ keyboard
+document.addEventListener("keydown", (e) => {
+  if (!S.me || e.target.closest("input, textarea, select, [contenteditable]") || document.querySelector(".overlay")) return;
+  const idx = S.list.findIndex((m) => S.current && m.id === S.current.id);
+  const go = (i) => { const m = S.list[i]; if (m) { S.sel = new Set([m.id]); renderList(); openMessage(m.id); document.querySelector(`.msg[data-id="${m.id}"]`)?.scrollIntoView({ block: "nearest" }); } };
+  switch (e.key) {
+    case "j": case "ArrowDown": go(idx + 1); break;
+    case "k": case "ArrowUp": go(Math.max(0, idx - 1)); break;
+    case "e": act("archive"); break;
+    case "Delete": case "#": act("delete"); break;
+    case "r": if (S.current) compose({ mode: "reply", msg: S.current }); break;
+    case "a": if (S.current) compose({ mode: "replyall", msg: S.current }); break;
+    case "f": if (S.current) compose({ mode: "forward", msg: S.current }); break;
+    case "c": compose({}); break;
+    case "u": act(S.current?.seen ? "unread" : "read"); break;
+    case "s": act(S.current?.flagged ? "unflag" : "flag"); break;
+    case "/": e.preventDefault(); $searchInput.focus(); break;
+    default: return;
+  }
+  e.preventDefault();
+});
+
+boot();

@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "server",
+  "description": "The MailHub web GUI loaded from the household server (Cloudflare address or home network)",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["https://mail.jerry-joy.com/*", "http://192.168.50.10:8793/*", "http://tower.local:8793/*"]
+  },
+  "permissions": [
+    "core:default",
+    "notification:default",
+    "opener:default"
+  ]
+}

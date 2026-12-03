@@ -1,6 +1,6 @@
 """Deploy MailHub's server side to Unraid: copy server/ over SSH and run server/deploy.sh there.
 
-    python deploy.py            (uses DeskWidget's SSH key for the Unraid server)
+    python deploy.py [server] [spam] [bridge]   (default: server; uses DeskWidget's SSH key)
 """
 import os
 import subprocess
@@ -24,7 +24,8 @@ def main() -> int:
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         tar.add(os.path.join(HERE, "server"), arcname=".",
                 filter=lambda t: None if "__pycache__" in t.name else t)
-    remote = f"rm -rf {SRC} && mkdir -p {SRC} && tar -xzf - -C {SRC} && bash {SRC}/deploy.sh"
+    targets = " ".join(a for a in sys.argv[1:] if a.isalnum())
+    remote = f"rm -rf {SRC} && mkdir -p {SRC} && tar -xzf - -C {SRC} && bash {SRC}/deploy.sh {targets}"
     done = subprocess.run(SSH + [remote], input=buf.getvalue(), creationflags=NO_WINDOW)
     return done.returncode
 

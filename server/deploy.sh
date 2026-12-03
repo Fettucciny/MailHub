@@ -1,44 +1,76 @@
 #!/bin/bash
 # MailHub server deploy, run on Unraid (deploy.py copies this folder to $SRC and runs it).
-# Builds the bridge image, (re)creates the MailHub-Bridge container, lets Thunderbird load the
-# bridge add-on, and restarts Thunderbird only if the add-on or its prefs changed.
+#   deploy.sh [server] [spam] [bridge]     (default: server)
+# server: MailHub-Server (web GUI, API, sync).  spam: MailHub-Spam (GPU model).
+# bridge: the older Thunderbird bridge, kept only as a fallback for accounts MailHub can't sign in to.
 set -euo pipefail
 
 SRC=/mnt/user/appdata/mailhub/src
 APPDATA=/mnt/user/appdata/mailhub
-PROFILE=$APPDATA/thunderbird/profile
 TEMPLATES=/boot/config/plugins/dockerMan/templates-user
-XPI=$PROFILE/extensions/mailhub-bridge@jerry-joy.com.xpi
+GPU=GPU-64dee857-c843-6d35-1141-6dd6061a477d
+COMMON=(-e TZ=America/Chicago -e HOST_OS=Unraid -e HOST_HOSTNAME=Tower -l net.unraid.docker.managed=dockerman
+        --net=bridge --restart=unless-stopped)
 
-mkdir -p "$APPDATA/bridge" "$PROFILE/extensions"
-chown 99:100 "$APPDATA/bridge" "$PROFILE/extensions"
-cp "$SRC/my-MailHub-Thunderbird.xml" "$SRC/my-MailHub-Bridge.xml" "$TEMPLATES/"
+deploy_server() {
+  mkdir -p "$APPDATA/server"
+  chown 99:100 "$APPDATA/server"
+  cp "$SRC/my-MailHub-Server.xml" "$TEMPLATES/"
+  docker build -q -t local/mailhub-server:latest "$SRC/core" >/dev/null
+  docker rm -f MailHub-Server >/dev/null 2>&1 || true
+  docker run -d --name=MailHub-Server "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Server \
+    -e MAILHUB_EMBED_URL=http://172.17.0.1:8794 \
+    -p 8793:8080/tcp -v "$APPDATA/server:/data:rw" local/mailhub-server:latest >/dev/null
+  echo "MailHub-Server deployed"
+}
 
-restart_tb=0
-if ! cmp -s "$SRC/thunderbird-user.js" "$PROFILE/user.js"; then
-  install -o 99 -g 100 -m 644 "$SRC/thunderbird-user.js" "$PROFILE/user.js"
-  restart_tb=1
-fi
-before=$(sha256sum "$XPI" 2>/dev/null || true)
+deploy_spam() {
+  cp "$SRC/my-MailHub-Spam.xml" "$TEMPLATES/"
+  docker build -q -t local/mailhub-spam:latest "$SRC/spam" >/dev/null
+  docker rm -f MailHub-Spam >/dev/null 2>&1 || true
+  docker run -d --name=MailHub-Spam "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Spam --runtime=nvidia \
+    -e NVIDIA_VISIBLE_DEVICES=$GPU -e NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    -p 172.17.0.1:8794:8794/tcp local/mailhub-spam:latest >/dev/null
+  echo "MailHub-Spam deployed"
+}
 
-docker build -q -t local/mailhub-bridge:latest "$SRC/bridge" >/dev/null
-docker rm -f MailHub-Bridge >/dev/null 2>&1 || true
-docker run -d --name=MailHub-Bridge --net=bridge --restart=unless-stopped \
-  -e TZ=America/Chicago -e HOST_OS=Unraid -e HOST_HOSTNAME=Tower -e HOST_CONTAINERNAME=MailHub-Bridge \
-  -l net.unraid.docker.managed=dockerman \
-  -p 8790:8790/tcp -p 172.17.0.1:8791:8791/tcp \
-  -v "$APPDATA/bridge:/data:rw" -v "$PROFILE/extensions:/xpi:rw" \
-  local/mailhub-bridge:latest >/dev/null
+deploy_bridge() {
+  PROFILE=$APPDATA/thunderbird/profile
+  XPI=$PROFILE/extensions/mailhub-bridge@jerry-joy.com.xpi
+  mkdir -p "$APPDATA/bridge" "$PROFILE/extensions"
+  chown 99:100 "$APPDATA/bridge" "$PROFILE/extensions"
+  cp "$SRC/my-MailHub-Thunderbird.xml" "$SRC/my-MailHub-Bridge.xml" "$TEMPLATES/"
+  restart_tb=0
+  if ! cmp -s "$SRC/thunderbird-user.js" "$PROFILE/user.js"; then
+    install -o 99 -g 100 -m 644 "$SRC/thunderbird-user.js" "$PROFILE/user.js"
+    restart_tb=1
+  fi
+  before=$(sha256sum "$XPI" 2>/dev/null || true)
+  docker build -q -t local/mailhub-bridge:latest "$SRC/bridge" >/dev/null
+  docker rm -f MailHub-Bridge >/dev/null 2>&1 || true
+  docker run -d --name=MailHub-Bridge "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Bridge \
+    -p 8790:8790/tcp -p 172.17.0.1:8791:8791/tcp \
+    -v "$APPDATA/bridge:/data:rw" -v "$PROFILE/extensions:/xpi:rw" \
+    local/mailhub-bridge:latest >/dev/null
+  for _ in $(seq 1 40); do
+    docker logs MailHub-Bridge 2>&1 | grep -q "bridge listening" && break
+    sleep 0.5
+  done
+  if [ "$(sha256sum "$XPI" 2>/dev/null || true)" != "$before" ]; then restart_tb=1; fi
+  if [ "$restart_tb" = 1 ]; then
+    docker restart MailHub-Thunderbird >/dev/null
+    echo "Thunderbird restarted to load the add-on"
+  fi
+}
 
-# the bridge writes the add-on on start, before it starts listening
-for _ in $(seq 1 40); do
-  docker logs MailHub-Bridge 2>&1 | grep -q "bridge listening" && break
-  sleep 0.5
+targets=("$@")
+[ ${#targets[@]} -eq 0 ] && targets=(server)
+for t in "${targets[@]}"; do
+  case "$t" in
+    server) deploy_server ;;
+    spam) deploy_spam ;;
+    bridge) deploy_bridge ;;
+    *) echo "unknown target: $t" >&2; exit 2 ;;
+  esac
 done
-if [ "$(sha256sum "$XPI" 2>/dev/null || true)" != "$before" ]; then restart_tb=1; fi
-
-if [ "$restart_tb" = 1 ]; then
-  docker restart MailHub-Thunderbird >/dev/null
-  echo "Thunderbird restarted to load the add-on"
-fi
 docker ps --filter name=MailHub --format '{{.Names}}: {{.Status}}'

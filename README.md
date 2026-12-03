@@ -1,78 +1,74 @@
 # MailHub
 
-Your mail on your own server, read from a Windows app that works on any network.
+Your household's mail on your own server: everyone has their own MailHub login and adds their own
+mail accounts (Gmail, Outlook.com / Hotmail, Illinois, QQ Mail, iCloud, any IMAP account). Read it
+in the browser, or in the Windows, macOS and iPhone apps, at home or anywhere.
 
 ```
-Gmail, Hotmail, Outlook.com, Illinois, iCloud
-        │  (Thunderbird keeps every account signed in and synced)
+Gmail · Outlook.com · Hotmail · Illinois · QQ · iCloud
+        │  IMAP (push via IDLE) + SMTP; Microsoft accounts sign in with Microsoft (OAuth)
         ▼
-MailHub-Thunderbird   Docker on Unraid, web GUI on http://192.168.50.10:5800 (LAN only)
-        │  MailHub Bridge add-on, WebSocket on the Docker network only
+MailHub-Server   Docker on Unraid · http://192.168.50.10:8793 · logins, sync, search, web GUI
+        │  ◄── MailHub-Spam   Docker on Unraid · spam model on the GPU (Docker network only)
         ▼
-MailHub-Bridge        Docker on Unraid, API on port 8790 (token required)
-        │  Cloudflare tunnel: https://mail.jerry-joy.com (Cloudflare Access in front)
+https://mail.jerry-joy.com   (Cloudflare tunnel)
         ▼
-MailHub for Windows   (to do) the app on the desktop and laptop
+Browser · MailHub for Windows · MailHub for macOS · MailHub for iPhone/iPad
 ```
-
-Thunderbird does the hard part: Microsoft and Google sign-in (including Illinois, which
-allows Thunderbird), IMAP/Exchange sync, sending. The bridge add-on, which runs inside
-Thunderbird, exposes that mail through the bridge's API. Nothing is stored twice: the mail
-lives in Thunderbird's profile in `appdata/mailhub/thunderbird`.
 
 ## Status
 
-- [x] Thunderbird container (`jlesage/thunderbird`, Thunderbird 151) with Unraid template
-- [x] Bridge container and add-on: accounts, folders, message lists, raw mail, attachments,
-      read/flag/tags, move, archive, delete, search, send/reply/forward, live events
-- [ ] Accounts signed in to Thunderbird (you, in the web GUI)
-- [ ] `mail.jerry-joy.com` in the Cloudflare tunnel, behind Cloudflare Access
-- [ ] Windows app
-- [ ] DeskWidget reads from MailHub instead of Outlook
+- [x] Server: household logins, mail accounts, sync with instant push, search (incl. Chinese),
+      read / flag / archive / delete / move / spam with Undo, send / reply / forward with attachments
+- [x] Spam filter on the GPU, per person, acts automatically with Undo
+- [x] Web GUI (desktop and phone layouts)
+- [x] Apps: Windows and macOS (Tauri), iPhone/iPad (Swift); built by GitHub Actions
+- [ ] Microsoft sign-in registration (you, once: `SETUP-MICROSOFT.md`)
+- [ ] `mail.jerry-joy.com` in the Cloudflare tunnel (you: `SETUP-CLOUDFLARE.md`)
+- [ ] GitHub repo for the app builds (`SETUP-APPS.md`)
+- [ ] DeskWidget reads mail from MailHub instead of Outlook
 
-## Setting up the accounts
+## First start
 
-Open http://192.168.50.10:5800 on the LAN. That's Thunderbird itself. Add each account
-(☰ → Account Settings → Account Actions → Add Mail Account). Gmail, Hotmail, Outlook.com
-and Illinois open a Microsoft or Google sign-in window inside Thunderbird; iCloud uses an
-app-specific password from account.apple.com.
+1. On the home network, open http://192.168.50.10:8793 and create the first login. It's the
+   household admin. (The first login can only be created from the home network.)
+2. **Settings → Household**: add a login for everyone else.
+3. Each person signs in and adds their accounts in **Settings → Mail accounts**:
+   - **Gmail**: an *app password* (Google Account → Security → 2-Step Verification → App passwords).
+   - **QQ Mail**: the *授权码* (QQ Mail → 设置 → 账号 → turn on IMAP/SMTP → 生成授权码).
+   - **Outlook.com / Hotmail / Illinois**: Microsoft sign-in with a code (needs `SETUP-MICROSOFT.md` once).
+   - **iCloud**: an app-specific password from account.apple.com.
 
-Illinois: IMAP `outlook.office365.com:993` and SMTP `smtp.office365.com:587`, both OAuth2,
-user name `<NetID>@illinois.edu`.
+Mail stays on Gmail/Outlook/QQ's servers; MailHub keeps a copy for speed and search
+(`appdata/mailhub/server`). Removing an account in MailHub doesn't delete any mail.
 
-## Cloudflare
+## The spam filter
 
-The tunnel container (`Unraid-Cloudflared-Tunnel`) is token-managed, so hostnames are added in
-the Cloudflare dashboard: Zero Trust → Networks → Tunnels → your tunnel → Public hostnames →
-`mail.jerry-joy.com` → `http://192.168.50.10:8790`. Then Zero Trust → Access → Applications →
-self-hosted `mail.jerry-joy.com`, with a Service Auth policy and a service token for the app.
-**Never** publish port 5800 (the Thunderbird GUI has no password).
+Gmail and Outlook keep putting real mail in Junk. MailHub checks every new message, **including
+what the provider put in Junk**, and:
 
-## API (bridge)
+- **rescues** mail from senders you've written to, sent from your own addresses, or from senders
+  you've read before, and anything its model is confident is normal mail for you;
+- **moves to Junk** clear spam from unknown senders once it has learned enough of your mail.
 
-Every route but `/api/health` needs `Authorization: Bearer <token>`. The token is in
-`appdata/mailhub/bridge/secrets.json` on the server and in Windows Credential Manager
-(`MailHub` / `api_token`).
+It learns from each person's own mail and from every **Spam / Not spam** click (and every Undo).
+The model (multilingual, so Chinese mail works) runs on the server's GPU in the `MailHub-Spam`
+container, using about 360 MB of its memory. Every action is listed in **Settings → Spam filter**
+with **Undo**. Set it to *Off (only show suggestions)* there if you prefer.
 
-| Route | |
-|---|---|
-| `GET /api/status` | `{connected, addon, thunderbird, since}` |
-| `POST /api/call` `{method, params}` | `accounts`, `folderInfo {folderId}`, `list {folderId}` then `more {listId}`, `query {query}`, `header/full/attachments {id}`, `update {ids, props}`, `move/copy {ids, folderId}`, `archive {ids}`, `delete {ids, permanently}`, `send {mode, messageId, type, details, prepend, attachments}` |
-| `GET /api/messages/{id}/raw` | the message as `.eml` |
-| `GET /api/messages/{id}/parts/{part}` | one attachment |
-| `GET /api/events` (WebSocket) | `newMail`, `updated`, `moved`, `deleted`, `folderInfo`, `thunderbird {connected}` |
+## Keyboard (web GUI and desktop apps)
 
-Message ids are Thunderbird's and change when Thunderbird restarts or a message moves. Keep
-`headerMessageId` if you need to find a message again, and reload when the events socket says
-`thunderbird {connected: true}`.
+`j`/`k` next/previous · `e` archive · `Del` delete · `r` reply · `a` reply all · `f` forward ·
+`c` new message · `u` read/unread · `s` flag · `/` search · `Ctrl+Enter` send
 
-## Deploying changes
+## Deploying changes (for Claude / maintainers)
 
 ```powershell
-..\DeskWidget\.venv\Scripts\python.exe deploy.py
+..\DeskWidget\.venv\Scripts\python.exe deploy.py            # MailHub-Server
+..\DeskWidget\.venv\Scripts\python.exe deploy.py spam       # MailHub-Spam (GPU model)
+..\DeskWidget\.venv\Scripts\python.exe deploy.py bridge     # old Thunderbird bridge (fallback only)
 ```
 
-`deploy.py` copies `server/` to the server over SSH (DeskWidget's key) and runs
-`server/deploy.sh`: builds `local/mailhub-bridge`, recreates `MailHub-Bridge`, and restarts
-Thunderbird only if the add-on or `thunderbird-user.js` changed. On a brand-new profile
-Thunderbird registers the add-on on its first start and runs it from the second.
+Tests run against a separate test copy (`MailHub-Test`, port 8795) and a throwaway GreenMail test
+mail server, never against real mail: `bash tools/test_reset.sh` then
+`..\DeskWidget\.venv\Scripts\python.exe tools/api_test.py`. See `HANDOFF.md`.
