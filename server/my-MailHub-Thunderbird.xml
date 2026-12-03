@@ -13,7 +13,7 @@
   <ReadMe/>
   <Overview>MailHub mail engine: Thunderbird holds every mail account and keeps it synced. Sign accounts in through the web GUI (LAN only). The MailHub bridge reads and acts on mail through the MailHub extension.</Overview>
   <Category>Productivity: Network:Other</Category>
-  <WebUI>http://[IP]:[PORT:5800]/</WebUI>
+  <WebUI>https://[IP]:[PORT:5800]/</WebUI>
   <TemplateURL/>
   <Icon>https://raw.githubusercontent.com/jlesage/docker-templates/master/jlesage/images/thunderbird-icon.png</Icon>
   <ExtraParams>--restart=unless-stopped --shm-size=512m</ExtraParams>
@@ -29,6 +29,9 @@
   <Config Name="KEEP_APP_RUNNING" Target="KEEP_APP_RUNNING" Default="1" Mode="" Description="Restart Thunderbird if it closes" Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
   <Config Name="ENABLE_CJK_FONT" Target="ENABLE_CJK_FONT" Default="1" Mode="" Description="Chinese folder names and mail" Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
   <Config Name="DISPLAY_WIDTH" Target="DISPLAY_WIDTH" Default="1600" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">1600</Config>
+  <Config Name="SECURE_CONNECTION" Target="SECURE_CONNECTION" Default="1" Mode="" Description="HTTPS (needed for the login)" Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+  <Config Name="WEB_AUTHENTICATION" Target="WEB_AUTHENTICATION" Default="1" Mode="" Description="Login on the web page. Set the password in the Unraid terminal: docker exec -it MailHub-Thunderbird webauth-user add mailhub" Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+  <Config Name="WEB_AUTHENTICATION_TOKEN_VALIDITY_TIME" Target="WEB_AUTHENTICATION_TOKEN_VALIDITY_TIME" Default="720" Mode="" Description="Hours a login lasts" Type="Variable" Display="advanced" Required="false" Mask="false">720</Config>
   <Config Name="DISPLAY_HEIGHT" Target="DISPLAY_HEIGHT" Default="1000" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">1000</Config>
   <TailscaleStateDir/>
 </Container>

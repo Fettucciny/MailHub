@@ -616,14 +616,17 @@ async function tabAccounts(body, reload) {
     h("span", { class: "dot status-" + a.status, style: { width: "10px", height: "10px", borderRadius: "50%", display: "inline-block" } }),
     h("div", { class: "grow" }, h("div", {}, a.email), h("div", { class: "sub" }, `${a.label} · ${a.status}${a.error ? " · " + a.error : ""}`)),
     a.kind === "microsoft" ? h("button", { class: "btn", onclick: () => addMicrosoft(body, a.preset, reload) }, "Sign in again")
+      : a.kind === "thunderbird" ? null
       : h("button", { class: "btn", onclick: () => changeSecret(a, reload) }, "Password"),
     h("button", { class: "btn danger", onclick: async () => {
       if (!confirm(`Remove ${a.email} from MailHub? Mail stays on the provider's server.`)) return;
       try { await api("DELETE", `/api/accounts/${a.id}`); reload(); } catch (e) { fail(e); }
     } }, "Remove"))));
   const presets = h("div", { class: "presets" }, Object.entries(S.info.presets).map(([id, p]) =>
-    h("button", { class: "preset", onclick: () => p.kind === "microsoft" ? addMicrosoft(body, id, reload) : addImap(body, id, p, reload) },
-      h("b", {}, p.label), h("div", { class: "sub help" }, p.kind === "microsoft" ? "Microsoft sign-in" : p.secret_label))));
+    h("button", { class: "preset", onclick: () => p.kind === "microsoft" ? addMicrosoft(body, id, reload)
+      : p.kind === "thunderbird" ? addThunderbird(body, p, reload) : addImap(body, id, p, reload) },
+      h("b", {}, p.label), h("div", { class: "sub help" }, p.kind === "microsoft" ? "Microsoft sign-in"
+        : p.kind === "thunderbird" ? "Illinois and other accounts that block MailHub" : p.secret_label))));
   body.replaceChildren(list.length ? rows : h("p", { class: "help" }, "No accounts yet."), h("h4", {}, "Add an account"), presets);
 }
 
@@ -677,6 +680,26 @@ async function addMicrosoft(body, preset, reload) {
     if (s.state === "done") { toast("Account added. Mail is syncing."); reload(); loadFolders(); return; }
     if (s.state === "error") { status.className = "error"; status.textContent = s.error; return; }
   }
+}
+
+async function addThunderbird(body, p, reload) {
+  body.replaceChildren(h("p", { class: "help" }, "Asking Thunderbird…"));
+  let list;
+  try { list = await api("GET", "/api/thunderbird/accounts"); }
+  catch (e) { body.replaceChildren(h("p", { class: "error" }, e.message), h("button", { class: "btn", onclick: reload }, "Back")); return; }
+  const rows = list.map((t) => h("div", {},
+    h("div", { class: "grow" }, h("div", {}, t.email), h("div", { class: "sub" }, t.used_by ? `Already in MailHub (${t.used_by})` : t.name)),
+    t.used_by ? null : h("button", { class: "btn primary", onclick: async (e) => {
+      e.target.disabled = true; e.target.textContent = "Adding…";
+      try { await api("POST", "/api/accounts/thunderbird", { tb_account: t.id }); toast("Account added. Mail is syncing."); reload(); loadFolders(); }
+      catch (ex) { fail(ex); e.target.disabled = false; e.target.textContent = "Add"; }
+    } }, "Add")));
+  body.replaceChildren(h("h4", {}, `Add ${p.label}`),
+    h("p", { class: "help" }, p.help, " ", h("a", { href: p.help_url, target: "_blank", rel: "noopener" }, "Open Thunderbird")),
+    list.length ? h("div", { class: "rows" }, rows) : h("p", { class: "help" }, "Thunderbird has no mail accounts yet."),
+    h("div", { style: { display: "flex", gap: "8px", marginTop: "12px" } },
+      h("button", { class: "btn", onclick: () => addThunderbird(body, p, reload) }, "Refresh"),
+      h("button", { class: "btn", onclick: reload }, "Back")));
 }
 
 function changeSecret(a, reload) {

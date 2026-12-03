@@ -19,8 +19,9 @@ deploy_server() {
   docker build -q -t local/mailhub-server:latest "$SRC/core" >/dev/null
   docker rm -f MailHub-Server >/dev/null 2>&1 || true
   docker run -d --name=MailHub-Server "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Server \
-    -e MAILHUB_EMBED_URL=http://172.17.0.1:8794 \
-    -p 8793:8080/tcp -v "$APPDATA/server:/data:rw" local/mailhub-server:latest >/dev/null
+    -e MAILHUB_EMBED_URL=http://172.17.0.1:8794 -e MAILHUB_BRIDGE_URL=http://172.17.0.1:8790 \
+    -p 8793:8080/tcp -v "$APPDATA/server:/data:rw" -v "$APPDATA/bridge:/bridge:ro" \
+    local/mailhub-server:latest >/dev/null
   echo "MailHub-Server deployed"
 }
 
@@ -32,6 +33,21 @@ deploy_spam() {
     -e NVIDIA_VISIBLE_DEVICES=$GPU -e NVIDIA_DRIVER_CAPABILITIES=compute,utility \
     -p 172.17.0.1:8794:8794/tcp local/mailhub-spam:latest >/dev/null
   echo "MailHub-Spam deployed"
+}
+
+deploy_thunderbird() {
+  # Thunderbird holds accounts MailHub can't sign in to (Illinois). Its web page is HTTPS with a login:
+  # the user sets the password once with `docker exec -it MailHub-Thunderbird webauth-user add mailhub`
+  # (stored as a bcrypt hash in /config/webauth-htpasswd; until then nobody can log in).
+  cp "$SRC/my-MailHub-Thunderbird.xml" "$TEMPLATES/"
+  docker rm -f MailHub-Thunderbird >/dev/null 2>&1 || true
+  docker run -d --name=MailHub-Thunderbird "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Thunderbird \
+    -l net.unraid.docker.webui='https://[IP]:[PORT:5800]/' \
+    -l net.unraid.docker.icon=https://raw.githubusercontent.com/jlesage/docker-templates/master/jlesage/images/thunderbird-icon.png \
+    -e USER_ID=99 -e GROUP_ID=100 -e KEEP_APP_RUNNING=1 -e ENABLE_CJK_FONT=1 -e DISPLAY_WIDTH=1600 -e DISPLAY_HEIGHT=1000 \
+    -e SECURE_CONNECTION=1 -e WEB_AUTHENTICATION=1 -e WEB_AUTHENTICATION_TOKEN_VALIDITY_TIME=720 \
+    --shm-size=512m -p 5800:5800/tcp -v "$APPDATA/thunderbird:/config:rw" jlesage/thunderbird:latest >/dev/null
+  echo "MailHub-Thunderbird deployed"
 }
 
 deploy_bridge() {
@@ -49,7 +65,7 @@ deploy_bridge() {
   docker build -q -t local/mailhub-bridge:latest "$SRC/bridge" >/dev/null
   docker rm -f MailHub-Bridge >/dev/null 2>&1 || true
   docker run -d --name=MailHub-Bridge "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Bridge \
-    -p 8790:8790/tcp -p 172.17.0.1:8791:8791/tcp \
+    -p 172.17.0.1:8790:8790/tcp -p 172.17.0.1:8791:8791/tcp \
     -v "$APPDATA/bridge:/data:rw" -v "$PROFILE/extensions:/xpi:rw" \
     local/mailhub-bridge:latest >/dev/null
   for _ in $(seq 1 40); do
@@ -70,6 +86,7 @@ for t in "${targets[@]}"; do
     server) deploy_server ;;
     spam) deploy_spam ;;
     bridge) deploy_bridge ;;
+    thunderbird) deploy_thunderbird ;;
     *) echo "unknown target: $t" >&2; exit 2 ;;
   esac
 done

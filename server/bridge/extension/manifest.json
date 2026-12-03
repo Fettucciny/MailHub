@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "MailHub Bridge",
   "description": "Serves this Thunderbird's mail to the MailHub bridge (server side of MailHub).",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "browser_specific_settings": {
     "gecko": { "id": "mailhub-bridge@jerry-joy.com", "strict_min_version": "128.0" }
   },

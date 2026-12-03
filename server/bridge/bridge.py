@@ -51,6 +51,7 @@ MAX_MESSAGE = 80 * 1024 * 1024  # base64 of a large message with attachments
 ALLOWED = {
     "ping", "accounts", "folderInfo", "list", "more", "abort", "query", "header", "full",
     "attachments", "update", "move", "copy", "archive", "delete", "send",
+    "listAll", "moveIds", "createFolder",
 }
 
 log = logging.getLogger("mailhub")
