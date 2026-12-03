@@ -2,3 +2,13 @@ __pycache__/
 *.pyc
 secrets.json
 .venv/
+node_modules/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/icons/
+apps/desktop/package-lock.json
+apps/ios/MailHub.xcodeproj/
+apps/ios/Info.plist
+apps/ios/build/
+apps/ios/Payload/
+*.ipa

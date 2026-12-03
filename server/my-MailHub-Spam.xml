@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>MailHub-Spam</Name>
+  <Repository>local/mailhub-spam:latest</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <MyIP/>
+  <MyMAC/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <ReadMe/>
+  <Overview>MailHub spam filter model (multilingual-e5-small) on the GPU, used by MailHub-Server. Docker network only. Built locally by MailHub's deploy script.</Overview>
+  <Category>Productivity: Tools:</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--restart=unless-stopped --runtime=nvidia</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <Requires/>
+  <Config Name="Model API" Target="8794" Default="172.17.0.1:8794" Mode="tcp" Description="Docker network only" Type="Port" Display="advanced" Required="true" Mask="false">172.17.0.1:8794</Config>
+  <Config Name="NVIDIA_VISIBLE_DEVICES" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="GPU" Type="Variable" Display="advanced" Required="false" Mask="false">GPU-64dee857-c843-6d35-1141-6dd6061a477d</Config>
+  <Config Name="NVIDIA_DRIVER_CAPABILITIES" Target="NVIDIA_DRIVER_CAPABILITIES" Default="compute,utility" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">compute,utility</Config>
+  <TailscaleStateDir/>
+</Container>

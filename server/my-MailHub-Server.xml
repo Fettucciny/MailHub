@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>MailHub-Server</Name>
+  <Repository>local/mailhub-server:latest</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <MyIP/>
+  <MyMAC/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project/>
+  <ReadMe/>
+  <Overview>MailHub: household mail server (logins, mail accounts, sync, spam filter) and its web GUI. Built locally by MailHub's deploy script; don't update it from Docker Hub.</Overview>
+  <Category>Productivity: Network:Other</Category>
+  <WebUI>http://[IP]:[PORT:8793]/</WebUI>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <Requires/>
+  <Config Name="Web GUI and API" Target="8080" Default="8793" Mode="tcp" Description="MailHub web GUI and API (login required)" Type="Port" Display="always" Required="true" Mask="false">8793</Config>
+  <Config Name="Data" Target="/data" Default="" Mode="rw" Description="Database, encrypted credentials, mail cache" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/mailhub/server</Config>
+  <Config Name="Spam model URL" Target="MAILHUB_EMBED_URL" Default="http://172.17.0.1:8794" Mode="" Description="MailHub-Spam service" Type="Variable" Display="advanced" Required="false" Mask="false">http://172.17.0.1:8794</Config>
+  <Config Name="TZ" Target="TZ" Default="America/Chicago" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">America/Chicago</Config>
+  <TailscaleStateDir/>
+</Container>

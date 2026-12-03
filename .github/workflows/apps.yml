@@ -1,0 +1,72 @@
+# Builds MailHub for Windows, macOS and iOS. Run it from the Actions tab (or push a change under apps/).
+# Results are under the run's "Artifacts". Nothing is signed: Windows SmartScreen and macOS Gatekeeper will warn
+# on first open; the iOS .ipa is signed on your PC by Sideloadly with your Apple ID.
+name: apps
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["apps/**", ".github/workflows/apps.yml"]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults: { run: { working-directory: apps/desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: apps/desktop/src-tauri }
+      - run: npm install
+      - run: npx tauri icon ../icon-source.png
+      - run: npx tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MailHub-Windows
+          path: |
+            apps/desktop/src-tauri/target/release/bundle/nsis/*.exe
+            apps/desktop/src-tauri/target/release/bundle/msi/*.msi
+
+  macos:
+    runs-on: macos-latest
+    defaults: { run: { working-directory: apps/desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: apps/desktop/src-tauri }
+      - run: npm install
+      - run: npx tauri icon ../icon-source.png
+      - run: npx tauri build --target universal-apple-darwin --bundles app,dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MailHub-macOS
+          path: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+
+  ios:
+    runs-on: macos-latest
+    defaults: { run: { working-directory: apps/ios } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project MailHub.xcodeproj -scheme MailHub -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/MailHub.app Payload/
+          zip -qry MailHub-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MailHub-iOS
+          path: apps/ios/MailHub-unsigned.ipa

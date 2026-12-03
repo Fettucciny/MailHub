@@ -1,0 +1,11 @@
+#!/bin/bash
+# Recreates the TEST instance (MailHub-Test on :8795) and the GreenMail test server with empty data, then seeds them.
+# Only ever touches the test containers and /mnt/user/appdata/mailhub/test.
+cd "$(dirname "$0")/.."
+S="ssh -i $HOME/.ssh/deskwidget_unraid -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=$HOME/.ssh/deskwidget_known_hosts root@192.168.50.10"
+$S "mkdir -p /mnt/user/appdata/mailhub/testweb && cd /mnt/user/appdata/mailhub/testweb && tar -xf -" < <(tar -cf - -C tools/testweb .)
+$S 'docker rm -f MailHub-Test >/dev/null 2>&1; docker restart MailHub-TestMail >/dev/null; rm -rf /mnt/user/appdata/mailhub/test/*
+docker run -d --name MailHub-Test --net=bridge -e MAILHUB_TEST_INSECURE_HOSTS=172.17.0.1 -e MAILHUB_EMBED_URL=http://172.17.0.1:8794 \
+  -e MAILHUB_LOG=DEBUG -p 8795:8080 -v /mnt/user/appdata/mailhub/test:/data -v /mnt/user/appdata/mailhub/testweb:/app/web/test:ro \
+  local/mailhub-server:latest >/dev/null; sleep 7'
+$S "docker exec -i MailHub-Test python -" < tools/test_seed.py

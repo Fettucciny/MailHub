@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><script>
+// TEST INSTANCE ONLY (mounted into MailHub-Test): signs in the seeded test user, then opens the app.
+const q = new URLSearchParams(location.search);
+fetch("/api/login", {method: "POST", headers: {"X-MailHub": "1", "Content-Type": "application/json"},
+  body: JSON.stringify({username: q.get("u") || "alice", password: q.get("p") || "alice-mailhub-1"})})
+  .then(() => location.replace("/" + (q.get("then") || "")));
+</script>

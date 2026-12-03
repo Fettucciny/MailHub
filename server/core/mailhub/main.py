@@ -1,0 +1,1036 @@
+"""MailHub server: household logins, mail accounts, sync workers, spam filter, API and web GUI."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import smtplib
+import ssl
+import threading
+import time
+from collections import OrderedDict
+from email.message import EmailMessage
+from email.utils import formataddr, formatdate, make_msgid
+
+import imapclient
+from aiohttp import WSMsgType, web
+
+from . import mime, msoauth
+from .db import DB
+from .imap_sync import AccountWorker
+from .providers import PRESETS, SPECIAL_ORDER
+from .security import tls_context, Throttle, Vault, check_password, hash_password, is_lan, new_token, token_hash
+from .spam import SpamFilter
+
+log = logging.getLogger("mailhub")
+DATA = os.environ.get("MAILHUB_DATA", "/data")
+WEB = os.environ.get("MAILHUB_WEB", os.path.join(os.path.dirname(__file__), "..", "web"))
+EMBED_URL = os.environ.get("MAILHUB_EMBED_URL", "http://172.17.0.1:8794")
+COOKIE = "mh_session"
+SESSION_DAYS = 180
+
+
+class Hub:
+    """Live events to each user's open web GUIs and apps."""
+
+    def __init__(self):
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.subs: dict[int, set[web.WebSocketResponse]] = {}
+
+    def publish(self, user_id: int, event: dict) -> None:
+        if self.loop is None:
+            return
+        self.loop.call_soon_threadsafe(self._send, user_id, json.dumps(event, ensure_ascii=False))
+
+    def _send(self, user_id: int, text: str) -> None:
+        for ws in list(self.subs.get(user_id, ())):
+            if not ws.closed:
+                asyncio.ensure_future(ws.send_str(text))
+
+
+class MailHub:
+    def __init__(self):
+        os.makedirs(os.path.join(DATA, "cache"), exist_ok=True)
+        self.db = DB(os.path.join(DATA, "mailhub.db"))
+        self.vault = Vault(os.path.join(DATA, "master.key"))
+        self.hub = Hub()
+        self.tokens = msoauth.TokenCache()
+        self.throttle = Throttle()
+        self.workers: dict[int, AccountWorker] = {}
+        self.spam = SpamFilter(self, EMBED_URL)
+        self.ms_flows: dict[str, dict] = {}
+        self.parsed: OrderedDict[int, mime.Parsed] = OrderedDict()
+        self._plock = threading.Lock()
+
+    def cache_path(self, account_id: int, msg_id: int) -> str:
+        return os.path.join(DATA, "cache", str(account_id), f"{msg_id}.eml")
+
+    def ms_access_token(self, acct) -> str:
+        client_id = self.db.get_setting("ms_client_id")
+        if not client_id:
+            raise msoauth.OAuthError("Microsoft sign-in isn't set up (no app client id)")
+        tenant = PRESETS.get(acct["preset"], {}).get("tenant", "common")
+
+        def get_refresh():
+            return self.vault.open(self.db.one("SELECT secret_enc FROM accounts WHERE id=?", (acct["id"],))["secret_enc"])
+
+        def save_refresh(tok):
+            self.db.x("UPDATE accounts SET secret_enc=? WHERE id=?", (self.vault.seal(tok), acct["id"]))
+
+        return self.tokens.access_token(acct["id"], client_id, tenant, get_refresh, save_refresh)
+
+    def start_worker(self, account_id: int) -> None:
+        old = self.workers.pop(account_id, None)
+        if old:
+            old.stop()
+        w = AccountWorker(self, account_id)
+        self.workers[account_id] = w
+        w.start()
+
+    def start_all(self) -> None:
+        for a in self.db.q("SELECT id FROM accounts"):
+            self.start_worker(a["id"])
+
+    def parse(self, msg_id: int, raw: bytes) -> mime.Parsed:
+        with self._plock:
+            p = self.parsed.get(msg_id)
+            if p is not None:
+                self.parsed.move_to_end(msg_id)
+                return p
+        p = mime.Parsed(raw)
+        with self._plock:
+            self.parsed[msg_id] = p
+            while len(self.parsed) > 30:
+                self.parsed.popitem(last=False)
+        return p
+
+
+# ====================================================================== helpers
+def jerr(status: int, msg: str):
+    return web.json_response({"error": msg}, status=status)
+
+
+def user_of(request):
+    u = request.get("user")
+    if u is None:
+        raise web.HTTPUnauthorized(text=json.dumps({"error": "not signed in"}), content_type="application/json")
+    return u
+
+
+def admin_of(request):
+    u = user_of(request)
+    if not u["is_admin"]:
+        raise web.HTTPForbidden(text=json.dumps({"error": "admins only"}), content_type="application/json")
+    return u
+
+
+def remote_ip(request) -> str:
+    return request.headers.get("Cf-Connecting-Ip") or request.remote or "?"
+
+
+def secure(request) -> bool:
+    return request.secure or request.headers.get("X-Forwarded-Proto") == "https" or "Cf-Visitor" in request.headers
+
+
+def own_message(hub: MailHub, user, msg_id: int):
+    r = hub.db.one("SELECT m.*, f.special, f.path, f.name AS folder_name, a.user_id, a.email AS account_email "
+                   "FROM messages m JOIN folders f ON f.id=m.folder_id JOIN accounts a ON a.id=m.account_id "
+                   "WHERE m.id=?", (msg_id,))
+    if r is None or r["user_id"] != user["id"]:
+        raise web.HTTPNotFound(text=json.dumps({"error": "message not found"}), content_type="application/json")
+    return r
+
+
+async def raw_of(hub: MailHub, row) -> bytes:
+    path = hub.cache_path(row["account_id"], row["id"])
+    if os.path.exists(path):
+        return await asyncio.to_thread(lambda: open(path, "rb").read())
+    w = hub.workers.get(row["account_id"])
+    if w is None:
+        raise web.HTTPServiceUnavailable(text=json.dumps({"error": "account not running"}), content_type="application/json")
+    return await asyncio.wrap_future(w.call(w.raw, row["id"]))
+
+
+async def parsed_of(hub: MailHub, row) -> mime.Parsed:
+    raw = await raw_of(hub, row)
+    return await asyncio.to_thread(hub.parse, row["id"], raw)
+
+
+def msg_summary(r) -> dict:
+    return {"id": r["id"], "account_id": r["account_id"], "folder_id": r["folder_id"], "subject": r["subject"] or "",
+            "from_name": r["from_name"] or "", "from": r["from_addr"] or "", "date": r["date"], "seen": bool(r["seen"]),
+            "flagged": bool(r["flagged"]), "answered": bool(r["answered"]), "has_att": bool(r["has_att"]),
+            "snippet": r["snippet"] or "", "spam_note": r["spam_note"], "to": json.loads(r["to_json"] or "[]")}
+
+
+# ====================================================================== middleware
+@web.middleware
+async def auth_mw(request, handler):
+    hub: MailHub = request.app["hub"]
+    request["user"] = None
+    tok = request.cookies.get(COOKIE)
+    bearer = request.headers.get("Authorization", "")
+    if bearer.startswith("Bearer "):
+        tok = bearer[7:]
+    if tok:
+        th = token_hash(tok)
+        row = hub.db.one("SELECT u.*, s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=?",
+                         (th,))
+        if row and time.time() - row["last_seen"] < SESSION_DAYS * 86400:
+            request["user"] = row
+            request["session"] = th
+            if time.time() - row["last_seen"] > 3600:
+                hub.db.x("UPDATE sessions SET last_seen=? WHERE token_hash=?", (time.time(), th))
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.path.startswith("/api/"):
+        # cross-site request guard: a custom header can't be sent cross-origin without CORS (which we don't allow)
+        if request.headers.get("X-MailHub") != "1" and not bearer:
+            return jerr(403, "missing X-MailHub header")
+    try:
+        resp = await handler(request)
+    except web.HTTPException as e:
+        raise e
+    except (KeyError, ValueError) as e:
+        return jerr(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        log.exception("%s %s failed", request.method, request.path)
+        return jerr(500, f"{type(e).__name__}: {e}")
+    if request.path.startswith("/api/") and not isinstance(resp, web.WebSocketResponse):
+        resp.headers.setdefault("Cache-Control", "no-store")
+    return resp
+
+
+# ====================================================================== auth
+routes = web.RouteTableDef()
+
+
+@routes.get("/api/state")
+async def state(request):
+    hub: MailHub = request.app["hub"]
+    n = hub.db.one("SELECT COUNT(*) n FROM users")["n"]
+    u = request["user"]
+    return web.json_response({
+        "setup_needed": n == 0, "setup_allowed": n == 0 and is_lan(request.remote, request.headers),
+        "user": None if u is None else {"id": u["id"], "username": u["username"], "display": u["display"],
+                                         "is_admin": bool(u["is_admin"]), "spam_mode": u["spam_mode"]},
+        "ms_configured": bool(hub.db.get_setting("ms_client_id")),
+        "presets": {k: {kk: v[kk] for kk in ("label", "kind", "secret_label", "help", "help_url") if kk in v}
+                    for k, v in PRESETS.items()},
+    })
+
+
+def _login_response(request, hub: MailHub, user_id: int) -> web.Response:
+    tok, th = new_token()
+    hub.db.x("INSERT INTO sessions(token_hash, user_id, created, last_seen, agent) VALUES(?,?,?,?,?)",
+             (th, user_id, time.time(), time.time(), request.headers.get("User-Agent", "")[:200]))
+    resp = web.json_response({"ok": True, "token": tok})
+    resp.set_cookie(COOKIE, tok, max_age=SESSION_DAYS * 86400, httponly=True, samesite="Lax", secure=secure(request),
+                    path="/")
+    return resp
+
+
+@routes.post("/api/setup")
+async def setup(request):
+    hub: MailHub = request.app["hub"]
+    if hub.db.one("SELECT COUNT(*) n FROM users")["n"]:
+        return jerr(403, "already set up")
+    if not is_lan(request.remote, request.headers):
+        return jerr(403, "the first account can only be created from the home network")
+    b = await request.json()
+    username, pw = b["username"].strip(), b["password"]
+    if len(pw) < 8 or not username:
+        return jerr(400, "username and a password of at least 8 characters are required")
+    h = await asyncio.to_thread(hash_password, pw)
+    uid = hub.db.x("INSERT INTO users(username, display, pw_hash, is_admin, created) VALUES(?,?,?,1,?)",
+                   (username, b.get("display") or username, h, time.time()))
+    return _login_response(request, hub, uid)
+
+
+@routes.post("/api/login")
+async def login(request):
+    hub: MailHub = request.app["hub"]
+    b = await request.json()
+    username, pw = (b.get("username") or "").strip(), b.get("password") or ""
+    ip = remote_ip(request)
+    if hub.throttle.blocked(ip, username):
+        return jerr(429, "too many attempts, try again in 15 minutes")
+    row = hub.db.one("SELECT * FROM users WHERE username=?", (username,))
+    ok = row is not None and await asyncio.to_thread(check_password, pw, row["pw_hash"])
+    if not ok:
+        hub.throttle.fail(ip, username)
+        await asyncio.sleep(0.5)
+        return jerr(401, "wrong username or password")
+    hub.throttle.ok(ip, username)
+    log.info("login: %s from %s", username, ip)
+    return _login_response(request, hub, row["id"])
+
+
+@routes.post("/api/logout")
+async def logout(request):
+    hub: MailHub = request.app["hub"]
+    if request.get("session"):
+        hub.db.x("DELETE FROM sessions WHERE token_hash=?", (request["session"],))
+    resp = web.json_response({"ok": True})
+    resp.del_cookie(COOKIE, path="/")
+    return resp
+
+
+@routes.patch("/api/me")
+async def me_update(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    if "spam_mode" in b and b["spam_mode"] in ("auto", "off"):
+        hub.db.x("UPDATE users SET spam_mode=? WHERE id=?", (b["spam_mode"], u["id"]))
+    if b.get("display"):
+        hub.db.x("UPDATE users SET display=? WHERE id=?", (b["display"][:80], u["id"]))
+    return web.json_response({"ok": True})
+
+
+@routes.post("/api/me/password")
+async def me_password(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    if not await asyncio.to_thread(check_password, b.get("old", ""), u["pw_hash"]):
+        return jerr(403, "current password is wrong")
+    if len(b.get("new", "")) < 8:
+        return jerr(400, "use at least 8 characters")
+    h = await asyncio.to_thread(hash_password, b["new"])
+    hub.db.x("UPDATE users SET pw_hash=? WHERE id=?", (h, u["id"]))
+    hub.db.x("DELETE FROM sessions WHERE user_id=? AND token_hash<>?", (u["id"], request["session"]))
+    return web.json_response({"ok": True})
+
+
+# ====================================================================== household users (admin)
+@routes.get("/api/users")
+async def users_list(request):
+    hub: MailHub = request.app["hub"]
+    admin_of(request)
+    rows = hub.db.q("SELECT u.id, u.username, u.display, u.is_admin, (SELECT COUNT(*) FROM accounts a WHERE "
+                    "a.user_id=u.id) accounts FROM users u ORDER BY u.id")
+    return web.json_response([dict(r) for r in rows])
+
+
+@routes.post("/api/users")
+async def users_add(request):
+    hub: MailHub = request.app["hub"]
+    admin_of(request)
+    b = await request.json()
+    if len(b.get("password", "")) < 8 or not b.get("username", "").strip():
+        return jerr(400, "username and a password of at least 8 characters are required")
+    if hub.db.one("SELECT id FROM users WHERE username=?", (b["username"].strip(),)):
+        return jerr(409, "that username is taken")
+    h = await asyncio.to_thread(hash_password, b["password"])
+    uid = hub.db.x("INSERT INTO users(username, display, pw_hash, is_admin, created) VALUES(?,?,?,?,?)",
+                   (b["username"].strip(), b.get("display") or b["username"].strip(), h, int(bool(b.get("is_admin"))),
+                    time.time()))
+    return web.json_response({"id": uid})
+
+
+@routes.post("/api/users/{id}/password")
+async def users_password(request):
+    hub: MailHub = request.app["hub"]
+    admin_of(request)
+    b = await request.json()
+    if len(b.get("password", "")) < 8:
+        return jerr(400, "use at least 8 characters")
+    h = await asyncio.to_thread(hash_password, b["password"])
+    uid = int(request.match_info["id"])
+    hub.db.x("UPDATE users SET pw_hash=? WHERE id=?", (h, uid))
+    hub.db.x("DELETE FROM sessions WHERE user_id=?", (uid,))
+    return web.json_response({"ok": True})
+
+
+@routes.delete("/api/users/{id}")
+async def users_delete(request):
+    hub: MailHub = request.app["hub"]
+    me = admin_of(request)
+    uid = int(request.match_info["id"])
+    if uid == me["id"]:
+        return jerr(400, "you can't delete yourself")
+    for a in hub.db.q("SELECT id FROM accounts WHERE user_id=?", (uid,)):
+        await _remove_account(hub, a["id"])
+    hub.db.x("DELETE FROM users WHERE id=?", (uid,))
+    return web.json_response({"ok": True})
+
+
+@routes.get("/api/admin/settings")
+async def admin_settings(request):
+    hub: MailHub = request.app["hub"]
+    admin_of(request)
+    return web.json_response({"ms_client_id": hub.db.get_setting("ms_client_id", "")})
+
+
+@routes.post("/api/admin/settings")
+async def admin_settings_set(request):
+    hub: MailHub = request.app["hub"]
+    admin_of(request)
+    b = await request.json()
+    if "ms_client_id" in b:
+        cid = (b["ms_client_id"] or "").strip()
+        if cid and not re.fullmatch(r"[0-9a-fA-F-]{36}", cid):
+            return jerr(400, "that doesn't look like an Application (client) ID")
+        hub.db.set_setting("ms_client_id", cid)
+    return web.json_response({"ok": True})
+
+
+# ====================================================================== mail accounts
+def _account_json(hub: MailHub, a) -> dict:
+    return {"id": a["id"], "email": a["email"], "name": a["name"], "preset": a["preset"], "kind": a["kind"],
+            "status": a["status"], "error": a["error"], "archive_folder": a["archive_folder"],
+            "label": PRESETS.get(a["preset"], {}).get("label", a["preset"])}
+
+
+@routes.get("/api/accounts")
+async def accounts_list(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    return web.json_response([_account_json(hub, a) for a in
+                              hub.db.q("SELECT * FROM accounts WHERE user_id=? ORDER BY sort, id", (u["id"],))])
+
+
+def _test_imap_smtp(cfg: dict, secret: str) -> None:
+    c = imapclient.IMAPClient(cfg["imap_host"], port=cfg["imap_port"], ssl=True,
+                              ssl_context=tls_context(cfg["imap_host"]), timeout=30)
+    try:
+        c.login(cfg["username"], secret)
+    except imapclient.exceptions.LoginError as e:
+        raise ValueError(f"The mail server refused the sign-in: {e}") from e
+    finally:
+        try:
+            c.logout()
+        except Exception:
+            pass
+    ctx = tls_context(cfg["smtp_host"])
+    if cfg["smtp_tls"] == "ssl":
+        s = smtplib.SMTP_SSL(cfg["smtp_host"], cfg["smtp_port"], context=ctx, timeout=30)
+    else:
+        s = smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], timeout=30)
+        s.starttls(context=ctx)
+    try:
+        s.login(cfg["username"], secret)
+    except smtplib.SMTPAuthenticationError as e:
+        raise ValueError(f"Sending server refused the sign-in: {e.smtp_error.decode(errors='replace')[:200]}") from e
+    finally:
+        try:
+            s.quit()
+        except Exception:
+            pass
+
+
+@routes.post("/api/accounts")
+async def accounts_add(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    preset = PRESETS.get(b.get("preset"))
+    if not preset or preset["kind"] != "imap":
+        return jerr(400, "unknown account type")
+    email_addr = (b.get("email") or "").strip()
+    secret = (b.get("secret") or "").strip()
+    if b.get("preset") == "gmail":
+        secret = secret.replace(" ", "")
+    if "@" not in email_addr or not secret:
+        return jerr(400, "email address and password are required")
+    cfg = {
+        "imap_host": b.get("imap_host") or preset["imap"][0], "imap_port": int(b.get("imap_port") or preset["imap"][1]),
+        "smtp_host": b.get("smtp_host") or preset["smtp"][0], "smtp_port": int(b.get("smtp_port") or preset["smtp"][1]),
+        "smtp_tls": b.get("smtp_tls") or preset["smtp"][2], "username": b.get("username") or email_addr,
+    }
+    if not cfg["imap_host"] or not cfg["smtp_host"]:
+        return jerr(400, "server names are required for this account type")
+    if hub.db.one("SELECT id FROM accounts WHERE user_id=? AND lower(email)=lower(?)", (u["id"], email_addr)):
+        return jerr(409, "this address is already added")
+    try:
+        await asyncio.to_thread(_test_imap_smtp, cfg, secret)
+    except ValueError as e:
+        return jerr(400, str(e))
+    except OSError as e:
+        return jerr(400, f"Couldn't reach the mail server: {e}")
+    aid = hub.db.x(
+        "INSERT INTO accounts(user_id, kind, preset, email, name, imap_host, imap_port, smtp_host, smtp_port, smtp_tls, "
+        "username, secret_enc, saves_sent, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (u["id"], "imap", b["preset"], email_addr, b.get("name") or u["display"], cfg["imap_host"], cfg["imap_port"],
+         cfg["smtp_host"], cfg["smtp_port"], cfg["smtp_tls"], cfg["username"], hub.vault.seal(secret),
+         preset["saves_sent"], time.time()))
+    hub.start_worker(aid)
+    log.info("account added: %s (%s) for user %s", aid, b["preset"], u["id"])
+    return web.json_response(_account_json(hub, hub.db.one("SELECT * FROM accounts WHERE id=?", (aid,))))
+
+
+@routes.post("/api/accounts/microsoft")
+async def ms_start(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    preset = PRESETS.get(b.get("preset"))
+    if not preset or preset["kind"] != "microsoft":
+        return jerr(400, "unknown account type")
+    client_id = hub.db.get_setting("ms_client_id")
+    if not client_id:
+        return jerr(400, "Microsoft sign-in isn't set up yet: an admin has to enter the app's client ID in Settings")
+    try:
+        r = await asyncio.to_thread(msoauth.start_device_flow, client_id, preset["tenant"])
+    except msoauth.OAuthError as e:
+        return jerr(400, str(e))
+    flow = secrets.token_urlsafe(12)
+    hub.ms_flows[flow] = {"user_id": u["id"], "preset": b["preset"], "state": "pending", "error": None,
+                          "account_id": None, "name": b.get("name") or u["display"]}
+    asyncio.ensure_future(_ms_poll(hub, flow, client_id, preset, r))
+    return web.json_response({"flow": flow, "user_code": r["user_code"], "verification_uri": r["verification_uri"],
+                              "expires_in": r.get("expires_in", 900)})
+
+
+async def _ms_poll(hub: MailHub, flow: str, client_id: str, preset: dict, r: dict) -> None:
+    f = hub.ms_flows[flow]
+    deadline = time.time() + int(r.get("expires_in", 900))
+    interval = int(r.get("interval", 5))
+    try:
+        while time.time() < deadline:
+            await asyncio.sleep(interval)
+            res = await asyncio.to_thread(msoauth.poll_device_flow, client_id, preset["tenant"], r["device_code"])
+            if res.get("pending"):
+                continue
+            claims = msoauth.id_claims(res)
+            email_addr = (claims.get("email") or claims.get("preferred_username") or "").strip()
+            if not email_addr or not res.get("refresh_token"):
+                raise msoauth.OAuthError("Microsoft didn't return the account's address or a refresh token")
+            existing = hub.db.one("SELECT id FROM accounts WHERE user_id=? AND lower(email)=lower(?)",
+                                  (f["user_id"], email_addr))
+            sealed = hub.vault.seal(res["refresh_token"])
+            if existing:
+                hub.db.x("UPDATE accounts SET secret_enc=?, status='new', error=NULL WHERE id=?", (sealed, existing["id"]))
+                aid = existing["id"]
+                hub.tokens.forget(aid)
+            else:
+                aid = hub.db.x(
+                    "INSERT INTO accounts(user_id, kind, preset, email, name, imap_host, imap_port, smtp_host, smtp_port, "
+                    "smtp_tls, username, secret_enc, saves_sent, created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (f["user_id"], "microsoft", f["preset"], email_addr, f["name"], preset["imap"][0], preset["imap"][1],
+                     preset["smtp"][0], preset["smtp"][1], preset["smtp"][2], email_addr, sealed, preset["saves_sent"],
+                     time.time()))
+            hub.start_worker(aid)
+            f.update(state="done", account_id=aid)
+            log.info("microsoft account %s added for user %s", aid, f["user_id"])
+            return
+        f.update(state="error", error="The sign-in code expired. Start again.")
+    except msoauth.OAuthError as e:
+        f.update(state="error", error=str(e))
+    except Exception as e:  # noqa: BLE001
+        log.exception("microsoft sign-in failed")
+        f.update(state="error", error=f"{type(e).__name__}: {e}")
+
+
+@routes.get("/api/accounts/microsoft/{flow}")
+async def ms_poll(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    f = hub.ms_flows.get(request.match_info["flow"])
+    if not f or f["user_id"] != u["id"]:
+        return jerr(404, "unknown sign-in")
+    return web.json_response({k: f[k] for k in ("state", "error", "account_id")})
+
+
+def _owned_account(hub, u, aid):
+    a = hub.db.one("SELECT * FROM accounts WHERE id=? AND user_id=?", (aid, u["id"]))
+    if a is None:
+        raise web.HTTPNotFound(text=json.dumps({"error": "account not found"}), content_type="application/json")
+    return a
+
+
+@routes.patch("/api/accounts/{id}")
+async def accounts_update(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    a = _owned_account(hub, u, int(request.match_info["id"]))
+    b = await request.json()
+    if "name" in b:
+        hub.db.x("UPDATE accounts SET name=? WHERE id=?", (b["name"][:80], a["id"]))
+    if "archive_folder" in b:
+        hub.db.x("UPDATE accounts SET archive_folder=? WHERE id=?", (b["archive_folder"] or None, a["id"]))
+    if b.get("secret") and a["kind"] == "imap":
+        secret = b["secret"].strip().replace(" ", "") if a["preset"] == "gmail" else b["secret"].strip()
+        cfg = {k: a[k] for k in ("imap_host", "imap_port", "smtp_host", "smtp_port", "smtp_tls", "username")}
+        try:
+            await asyncio.to_thread(_test_imap_smtp, cfg, secret)
+        except (ValueError, OSError) as e:
+            return jerr(400, str(e))
+        hub.db.x("UPDATE accounts SET secret_enc=? WHERE id=?", (hub.vault.seal(secret), a["id"]))
+        hub.start_worker(a["id"])
+    return web.json_response({"ok": True})
+
+
+async def _remove_account(hub: MailHub, aid: int) -> None:
+    w = hub.workers.pop(aid, None)
+    if w:
+        w.stop()
+    ids = [r["id"] for r in hub.db.q("SELECT id FROM messages WHERE account_id=?", (aid,))]
+    await asyncio.to_thread(hub.db.delete_message_rows, ids)
+    hub.db.x("DELETE FROM accounts WHERE id=?", (aid,))
+    shutil.rmtree(os.path.join(DATA, "cache", str(aid)), ignore_errors=True)
+    hub.tokens.forget(aid)
+
+
+@routes.delete("/api/accounts/{id}")
+async def accounts_delete(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    a = _owned_account(hub, u, int(request.match_info["id"]))
+    await _remove_account(hub, a["id"])
+    log.info("account removed: %s", a["id"])
+    return web.json_response({"ok": True})
+
+
+# ====================================================================== folders and lists
+@routes.get("/api/folders")
+async def folders(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    out = []
+    for a in hub.db.q("SELECT * FROM accounts WHERE user_id=? ORDER BY sort, id", (u["id"],)):
+        fl = [dict(f) for f in hub.db.q("SELECT id, path, name, delim, special, total, unread, synced_at FROM folders "
+                                        "WHERE account_id=?", (a["id"],))
+              if f["special"] not in ("all", "important", "starred")]
+        fl.sort(key=lambda f: (SPECIAL_ORDER.get(f["special"], 9), f["path"].lower()))
+        out.append(dict(_account_json(hub, a), folders=fl))
+    return web.json_response(out)
+
+
+MSG_COLS = ("m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.date, m.seen, m.flagged, "
+            "m.answered, m.has_att, m.snippet, m.spam_note, m.to_json")
+
+
+@routes.get("/api/messages")
+async def messages(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    q = request.query
+    folder = q.get("folder", "inbox")
+    limit = min(int(q.get("limit", 60)), 200)
+    where, args = [], []
+    if folder.isdigit():
+        f = hub.db.one("SELECT f.id FROM folders f JOIN accounts a ON a.id=f.account_id WHERE f.id=? AND a.user_id=?",
+                       (int(folder), u["id"]))
+        if f is None:
+            return jerr(404, "folder not found")
+        where.append("m.folder_id=?")
+        args.append(f["id"])
+        join = ""
+    else:
+        join = " JOIN folders f ON f.id=m.folder_id JOIN accounts a ON a.id=m.account_id"
+        where.append("a.user_id=?")
+        args.append(u["id"])
+        if folder == "inbox":
+            where.append("f.special='inbox'")
+        elif folder == "unread":
+            where.append("m.seen=0 AND f.special IN ('inbox')")
+        elif folder == "flagged":
+            where.append("m.flagged=1 AND f.special IS NOT 'trash' AND f.special IS NOT 'junk'")
+        elif folder == "junk":
+            where.append("f.special='junk'")
+        else:
+            return jerr(400, "unknown view")
+    if q.get("before_date"):
+        where.append("(m.date < ? OR (m.date = ? AND m.id < ?))")
+        bd = float(q["before_date"])
+        args += [bd, bd, int(q.get("before_id", 0))]
+    sql = (f"SELECT {MSG_COLS} FROM messages m{join} WHERE {' AND '.join(where)} "
+           f"ORDER BY m.date DESC, m.id DESC LIMIT ?")
+    rows = hub.db.q(sql, (*args, limit))
+    return web.json_response({"messages": [msg_summary(r) for r in rows], "more": len(rows) == limit})
+
+
+@routes.get("/api/search")
+async def search(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    text = (request.query.get("q") or "").strip()
+    if not text:
+        return web.json_response({"messages": [], "more": False})
+    folder = request.query.get("folder")
+    extra, args = "", []
+    if folder and folder.isdigit():
+        extra = " AND m.folder_id=?"
+        args.append(int(folder))
+    if len(text) >= 3:
+        phrase = '"' + text.replace('"', '""') + '"'
+        sql = (f"SELECT {MSG_COLS} FROM msg_fts JOIN messages m ON m.id=msg_fts.rowid JOIN accounts a ON "
+               f"a.id=m.account_id WHERE msg_fts MATCH ? AND a.user_id=?{extra} ORDER BY m.date DESC LIMIT 200")
+        rows = hub.db.q(sql, (phrase, u["id"], *args))
+    else:
+        # 1-2 characters (common in Chinese) are below the trigram index: scan instead
+        like = f"%{text}%"
+        sql = (f"SELECT {MSG_COLS} FROM msg_fts JOIN messages m ON m.id=msg_fts.rowid JOIN accounts a ON "
+               f"a.id=m.account_id WHERE a.user_id=? AND (msg_fts.subject LIKE ? OR msg_fts.sender LIKE ? OR "
+               f"msg_fts.body LIKE ?){extra} ORDER BY m.date DESC LIMIT 200")
+        rows = hub.db.q(sql, (u["id"], like, like, like, *args))
+    return web.json_response({"messages": [msg_summary(r) for r in rows], "more": False})
+
+
+# ====================================================================== one message
+@routes.get("/api/messages/{id}")
+async def message(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    p = await parsed_of(hub, r)
+    msg = p.msg
+    out = msg_summary(r)
+    out.update({
+        "cc": json.loads(r["cc_json"] or "[]"), "reply_to": r["reply_to"], "folder_special": r["special"],
+        "folder_name": r["folder_name"], "account_email": r["account_email"], "msgid": r["msgid"],
+        "attachments": [a for a in p.attachments if not a["inline"] or not p.html],
+        "list_unsubscribe": str(msg.get("List-Unsubscribe", "") or "")[:500],
+    })
+    return web.json_response(out)
+
+
+@routes.get("/api/messages/{id}/body")
+async def message_body(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    p = await parsed_of(hub, r)
+    html = mime.display_html(p, r["id"])
+    resp = web.Response(text=html, content_type="text/html", charset="utf-8")
+    resp.headers["Content-Security-Policy"] = mime.DISPLAY_CSP
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Cache-Control"] = "private, max-age=300"
+    return resp
+
+
+async def _part_response(hub, r, idx: int, download: bool):
+    p = await parsed_of(hub, r)
+    data, ctype, name = p.part_bytes(idx)
+    resp = web.Response(body=data, content_type=ctype if "/" in ctype else "application/octet-stream")
+    disp = "attachment" if download else "inline"
+    from urllib.parse import quote
+    resp.headers["Content-Disposition"] = f"{disp}; filename*=UTF-8''{quote(name)}"
+    resp.headers["Cache-Control"] = "private, max-age=3600"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    if ctype in ("text/html", "image/svg+xml", "application/xhtml+xml"):
+        resp.headers["Content-Security-Policy"] = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
+    return resp
+
+
+@routes.get("/api/messages/{id}/cid/{cid:.+}")
+async def message_cid(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    p = await parsed_of(hub, r)
+    from urllib.parse import unquote
+    idx = p.by_cid(unquote(request.match_info["cid"]))
+    if idx is None:
+        return jerr(404, "no such image")
+    return await _part_response(hub, r, idx, False)
+
+
+@routes.get("/api/messages/{id}/att/{index}")
+async def message_att(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    return await _part_response(hub, r, int(request.match_info["index"]), request.query.get("download") == "1")
+
+
+@routes.get("/api/messages/{id}/raw")
+async def message_raw(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    raw = await raw_of(hub, r)
+    resp = web.Response(body=raw, content_type="message/rfc822")
+    resp.headers["Content-Disposition"] = f'attachment; filename="message-{r["id"]}.eml"'
+    return resp
+
+
+@routes.get("/api/messages/{id}/quote")
+async def message_quote(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    p = await parsed_of(hub, r)
+    sender = f"{r['from_name']} <{r['from_addr']}>" if r["from_name"] else r["from_addr"]
+    date_str = formatdate(r["date"] or time.time(), localtime=True)
+    text, html = mime.quote_for_reply(p, sender, date_str)
+    html = re.sub(r"""(["'(])cid:([^"')\s>]+)""", lambda m: f"{m.group(1)}/api/messages/{r['id']}/cid/{m.group(2)}", html)
+    reply_to = mime.addresses(r["reply_to"] or "") or [{"name": r["from_name"], "email": r["from_addr"]}]
+    mine = hub.spam.own_addrs(u["id"])
+    to_all = [a for a in json.loads(r["to_json"] or "[]") + json.loads(r["cc_json"] or "[]")
+              if a.get("email") and a["email"] not in mine]
+    fwd_head = (f"---------- Forwarded message ----------<br>From: {mime.htmllib.escape(sender)}<br>Date: {date_str}<br>"
+                f"Subject: {mime.htmllib.escape(r['subject'] or '')}<br>To: "
+                + mime.htmllib.escape(", ".join(a["email"] for a in json.loads(r["to_json"] or "[]"))) + "<br><br>")
+    body_only = p.html or ("<div style='white-space:pre-wrap'>" + mime.htmllib.escape(p.text or "") + "</div>")
+    m = re.search(r"<body[^>]*>(.*)</body>", body_only, re.S | re.I)
+    body_only = mime._SCRIPT.sub("", m.group(1) if m else body_only)
+    body_only = re.sub(r"""(["'(])cid:([^"')\s>]+)""",
+                       lambda mm: f"{mm.group(1)}/api/messages/{r['id']}/cid/{mm.group(2)}", body_only)
+    return web.json_response({
+        "subject": r["subject"] or "", "reply_html": html, "forward_html": fwd_head + body_only,
+        "reply_to": reply_to, "reply_all_cc": [a for a in to_all if a["email"] not in {x["email"] for x in reply_to}],
+        "account_id": r["account_id"], "msgid": r["msgid"], "refs": r["refs"],
+        "attachments": [a for a in p.attachments if not a["inline"]],
+    })
+
+
+# ====================================================================== actions and undo
+ACTIONS = {"read", "unread", "flag", "unflag", "archive", "delete", "move", "spam", "notspam"}
+
+
+@routes.post("/api/actions")
+async def actions(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    action = b["action"]
+    if action not in ACTIONS:
+        return jerr(400, "unknown action")
+    ids = [int(i) for i in b["ids"]][:500]
+    if not ids:
+        return web.json_response({"ok": True})
+    marks = ",".join("?" * len(ids))
+    rows = hub.db.q(f"SELECT m.id, m.account_id FROM messages m JOIN accounts a ON a.id=m.account_id "
+                    f"WHERE m.id IN ({marks}) AND a.user_id=?", (*ids, u["id"]))
+    by_acct: dict[int, list[int]] = {}
+    for r in rows:
+        by_acct.setdefault(r["account_id"], []).append(r["id"])
+    undo_moves = []
+    if action in ("spam", "notspam"):
+        hub.spam.label(u["id"], [r["id"] for r in rows], action == "spam")
+    for aid, mids in by_acct.items():
+        w = hub.workers.get(aid)
+        if w is None:
+            return jerr(503, "account isn't running")
+        if action in ("read", "unread", "flag", "unflag"):
+            flag = "seen" if action in ("read", "unread") else "flagged"
+            await asyncio.wrap_future(w.call(w.set_flag, mids, flag, action in ("read", "flag")))
+        elif action == "archive":
+            undo_moves += [(aid, *m) for m in await asyncio.wrap_future(w.call(w.archive, mids))]
+        elif action == "delete":
+            undo_moves += [(aid, *m) for m in await asyncio.wrap_future(
+                w.call(w.delete, mids, bool(b.get("permanently"))))]
+        elif action == "move":
+            fid = int(b["folder_id"])
+            if not hub.db.one("SELECT id FROM folders WHERE id=? AND account_id=?", (fid, aid)):
+                return jerr(400, "can only move within the same account")
+            undo_moves += [(aid, *m) for m in await asyncio.wrap_future(w.call(w.move, mids, fid))]
+        elif action in ("spam", "notspam"):
+            undo_moves += [(aid, *m) for m in await asyncio.wrap_future(
+                w.call(w.to_special, mids, "junk" if action == "spam" else "inbox"))]
+    out = {"ok": True}
+    if undo_moves:
+        tok = secrets.token_urlsafe(12)
+        hub.db.x("INSERT INTO undo(token, user_id, payload, ts) VALUES(?,?,?,?)",
+                 (tok, u["id"], json.dumps(undo_moves), time.time()))
+        hub.db.x("DELETE FROM undo WHERE ts < ?", (time.time() - 86400,))
+        out["undo"] = tok
+    return web.json_response(out)
+
+
+async def _move_back(hub: MailHub, moves) -> None:
+    groups: dict[tuple[int, int], list[int]] = {}
+    for aid, mid, fid in moves:
+        groups.setdefault((aid, fid), []).append(mid)
+    for (aid, fid), mids in groups.items():
+        w = hub.workers.get(aid)
+        if w:
+            await asyncio.wrap_future(w.call(w.move, mids, fid))
+
+
+@routes.post("/api/undo")
+async def undo(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    row = hub.db.one("SELECT * FROM undo WHERE token=? AND user_id=?", (b["token"], u["id"]))
+    if row is None:
+        return jerr(404, "nothing to undo")
+    hub.db.x("DELETE FROM undo WHERE token=?", (b["token"],))
+    await _move_back(hub, json.loads(row["payload"]))
+    return web.json_response({"ok": True})
+
+
+# ====================================================================== sending
+@routes.post("/api/send")
+async def send(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    a = _owned_account(hub, u, int(b["account_id"]))
+    to = mime.addresses(b.get("to", ""))
+    cc = mime.addresses(b.get("cc", ""))
+    bcc = mime.addresses(b.get("bcc", ""))
+    if not (to or cc or bcc):
+        return jerr(400, "add at least one recipient")
+    msg = EmailMessage()
+    msg["From"] = formataddr((a["name"] or "", a["email"]))
+    fmt = lambda lst: ", ".join(formataddr((x["name"], x["email"])) for x in lst)  # noqa: E731
+    if to:
+        msg["To"] = fmt(to)
+    if cc:
+        msg["Cc"] = fmt(cc)
+    if bcc:
+        msg["Bcc"] = fmt(bcc)
+    msg["Subject"] = b.get("subject", "")
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=a["email"].split("@")[-1])
+    reply_id = None
+    if b.get("reply_to_id"):
+        orig = own_message(hub, u, int(b["reply_to_id"]))
+        reply_id = orig["id"]
+        if orig["msgid"]:
+            msg["In-Reply-To"] = orig["msgid"]
+            refs = " ".join(x for x in (orig["refs"] or "").split() if x.startswith("<"))
+            msg["References"] = (refs + " " + orig["msgid"]).strip()
+    html = b.get("html") or ""
+    # inline images from quoted mail: turn our /api/... links back into cid: parts
+    related = []
+    for m in set(re.findall(r"/api/messages/(\d+)/cid/([^\"')\s>]+)", html)):
+        related.append(m)
+    text = mime.html_to_text(html) if html else (b.get("text") or "")
+    msg.set_content(text)
+    if html:
+        doc = html if "<html" in html.lower() else (
+            "<!doctype html><html><head><meta charset='utf-8'></head><body>" + html + "</body></html>")
+        for mid, cid in related:
+            doc = doc.replace(f"/api/messages/{mid}/cid/{cid}", f"cid:{cid}")
+        msg.add_alternative(doc, subtype="html")
+        if related:
+            html_part = msg.get_payload()[1]
+            from urllib.parse import unquote
+            for mid, cid in related:
+                src = own_message(hub, u, int(mid))
+                p = await parsed_of(hub, src)
+                idx = p.by_cid(unquote(cid))
+                if idx is None:
+                    continue
+                data, ctype, name = p.part_bytes(idx)
+                maintype, _, subtype = ctype.partition("/")
+                html_part.add_related(data, maintype=maintype, subtype=subtype or "octet-stream", cid=f"<{unquote(cid)}>",
+                                      filename=name)
+    for att in b.get("attachments") or []:
+        data = base64.b64decode(att["data"])
+        maintype, _, subtype = (att.get("type") or "application/octet-stream").partition("/")
+        msg.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=att["name"])
+    if b.get("forward_of") and b.get("include_attachments", True):
+        src = own_message(hub, u, int(b["forward_of"]))
+        p = await parsed_of(hub, src)
+        for att in p.attachments:
+            if att["inline"]:
+                continue
+            data, ctype, name = p.part_bytes(att["index"])
+            maintype, _, subtype = ctype.partition("/")
+            msg.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=name)
+    w = hub.workers.get(a["id"])
+    if w is None:
+        return jerr(503, "account isn't running")
+    try:
+        await asyncio.wrap_future(w.call(w.send, msg, reply_id))
+    except (smtplib.SMTPException, OSError, RuntimeError, msoauth.OAuthError) as e:
+        return jerr(502, f"Sending failed: {e}")
+    log.info("sent mail from account %s", a["id"])
+    return web.json_response({"ok": True})
+
+
+# ====================================================================== spam
+@routes.get("/api/spam")
+async def spam_info(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    rows = hub.db.q("SELECT * FROM spam_log WHERE user_id=? ORDER BY ts DESC LIMIT 200", (u["id"],))
+    return web.json_response({"mode": u["spam_mode"], "status": hub.spam.status(u["id"]),
+                              "log": [dict(r) for r in rows]})
+
+
+@routes.post("/api/spam/undo")
+async def spam_undo(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    row = hub.db.one("SELECT * FROM spam_log WHERE id=? AND user_id=?", (int(b["log_id"]), u["id"]))
+    if row is None or row["undone"]:
+        return jerr(404, "nothing to undo")
+    m = hub.db.one("SELECT account_id FROM messages WHERE id=?", (row["message_id"],))
+    if m is None:
+        return jerr(410, "that message is gone (moved or deleted since)")
+    await _move_back(hub, [(m["account_id"], row["message_id"], row["from_folder"])])
+    hub.spam.label(u["id"], [row["message_id"]], row["action"] == "rescue")
+    hub.db.x("UPDATE spam_log SET undone=1 WHERE id=?", (row["id"],))
+    hub.db.x("UPDATE messages SET spam_note=NULL WHERE id=?", (row["message_id"],))
+    return web.json_response({"ok": True})
+
+
+# ====================================================================== events, health, web
+@routes.get("/api/events")
+async def events(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    ws = web.WebSocketResponse(heartbeat=30)
+    await ws.prepare(request)
+    hub.hub.subs.setdefault(u["id"], set()).add(ws)
+    try:
+        async for m in ws:
+            if m.type == WSMsgType.ERROR:
+                break
+    finally:
+        hub.hub.subs.get(u["id"], set()).discard(ws)
+    return ws
+
+
+@routes.get("/api/health")
+async def health(request):
+    return web.json_response({"ok": True})
+
+
+@routes.get("/")
+async def index(request):
+    resp = web.FileResponse(os.path.join(WEB, "index.html"))
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@web.middleware
+async def headers_mw(request, handler):
+    resp = await handler(request)
+    if not request.path.startswith("/api/messages/") or "/body" not in request.path:
+        resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    return resp
+
+
+def make_app() -> web.Application:
+    logging.basicConfig(level=os.environ.get("MAILHUB_LOG", "INFO"),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("imapclient").setLevel(logging.WARNING)
+    import faulthandler
+    import signal
+    faulthandler.register(signal.SIGUSR1, all_threads=True)  # `docker kill -s USR1 MailHub-Server` dumps threads to the log
+    hub = MailHub()
+    app = web.Application(middlewares=[headers_mw, auth_mw], client_max_size=60 * 1024 * 1024)
+    app["hub"] = hub
+    app.add_routes(routes)
+    app.router.add_static("/static/", WEB)
+
+    async def on_start(_app):
+        hub.hub.loop = asyncio.get_running_loop()
+        hub.start_all()
+
+    async def on_stop(_app):
+        for w in hub.workers.values():
+            w.stop()
+
+    app.on_startup.append(on_start)
+    app.on_shutdown.append(on_stop)
+    return app
+
+
+if __name__ == "__main__":
+    web.run_app(make_app(), host="0.0.0.0", port=int(os.environ.get("MAILHUB_PORT", "8080")), access_log=None)
