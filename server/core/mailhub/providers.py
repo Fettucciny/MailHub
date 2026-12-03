@@ -69,5 +69,13 @@ SPECIAL_NAMES = {
 }
 # Folders that only duplicate other folders (Gmail labels) or hold nothing useful.
 SKIP_SPECIAL = {"all", "important", "starred"}
-SKIP_NAMES = {"outbox", "sync issues", "conversation history", "rss feeds", "rss 源", "notes"}
+SKIP_NAMES = {"outbox", "sync issues", "conversation history", "rss feeds", "rss 源", "notes",
+              # Exchange's non-mail folders (and everything under them): Illinois lists them over IMAP
+              "calendar", "contacts", "journal", "tasks", "日历", "联系人", "任务", "日记", "同步问题"}
+
+
+def skipped_path(path: str, delim: str | None) -> bool:
+    """A folder MailHub doesn't show: a skipped name anywhere in its path (Sync Issues/Conflicts too)."""
+    parts = path.split(delim) if delim else [path]
+    return any(p.strip().lower() in SKIP_NAMES for p in parts)
 SPECIAL_ORDER = {"inbox": 0, "drafts": 1, "sent": 2, "archive": 3, "junk": 4, "trash": 5}

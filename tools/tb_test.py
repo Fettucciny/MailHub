@@ -81,33 +81,34 @@ def inbox_msgs(limit=200):
 check("inbox synced", wait(lambda: len(inbox_msgs()) >= 25, 120), len(inbox_msgs()))
 inbox = fid("inbox")
 msgs = inbox_msgs()
-digest = next(m for m in msgs if m["subject"].startswith("Weekly digest (0)"))
+digest = next(m for m in msgs if m["subject"].startswith("Weekly digest"))
+DG = digest["subject"]
 st, body, hdrs = a.req("GET", f"/api/messages/{digest['id']}/body", raw=True)
-check("body through Thunderbird", st == 200 and b"Weekly digest" in body)
+check("body through Thunderbird", st == 200 and b"Alice" in body, body[:200])
 check("search Chinese body", wait(lambda: a.req("GET", "/api/search?q=" + __import__("urllib.parse").parse.quote("火锅"))[1]["messages"], 90))
 
 # flags reach the real mailbox (GreenMail) through Thunderbird
 a.req("POST", "/api/actions", {"action": "read", "ids": [digest["id"]]})
-check("read reaches the server", wait(lambda: "\\Seen" in greenmail_flags("Weekly digest (0)"), 60))
+check("read reaches the server", wait(lambda: "\\Seen" in greenmail_flags(DG), 60))
 a.req("POST", "/api/actions", {"action": "flag", "ids": [digest["id"]]})
-check("flag reaches the server", wait(lambda: "\\Flagged" in greenmail_flags("Weekly digest (0)"), 60))
+check("flag reaches the server", wait(lambda: "\\Flagged" in greenmail_flags(DG), 60))
 a.req("POST", "/api/actions", {"action": "unread", "ids": [digest["id"]]})
 a.req("POST", "/api/actions", {"action": "unflag", "ids": [digest["id"]]})
 check("unread + unflag reach the server",
-      wait(lambda: not any(f in greenmail_flags("Weekly digest (0)") for f in ("Seen", "Flagged")), 60),
-      greenmail_flags("Weekly digest (0)"))
+      wait(lambda: not any(f in greenmail_flags(DG) for f in ("Seen", "Flagged")), 60),
+      greenmail_flags(DG))
 
 # archive (creates Archive) + undo; the row keeps its id
 st, r, _ = a.req("POST", "/api/actions", {"action": "archive", "ids": [digest["id"]]})
 check("archive", st == 200 and r.get("undo"), r)
 arch = fid(name="Archive")
 check("in Archive (MailHub)", arch and a.req("GET", f"/api/messages/{digest['id']}")[1]["folder_id"] == arch)
-check("in Archive (server)", wait(lambda: greenmail_flags("Weekly digest (0)", "Archive") != "MISSING", 60))
+check("in Archive (server)", wait(lambda: greenmail_flags(DG, "Archive") != "MISSING", 60))
 st, r2, _ = a.req("POST", "/api/undo", {"token": r["undo"]})
 check("undo archive", st == 200 and a.req("GET", f"/api/messages/{digest['id']}")[1]["folder_id"] == inbox, r2)
-check("back in Inbox (server)", wait(lambda: greenmail_flags("Weekly digest (0)") != "MISSING", 60))
+check("back in Inbox (server)", wait(lambda: greenmail_flags(DG) != "MISSING", 60))
 st, body, _ = a.req("GET", f"/api/messages/{digest['id']}/body", raw=True)
-check("opens after moving back", st == 200 and b"Weekly digest" in body)
+check("opens after moving back", st == 200 and b"Alice" in body, body[:200])
 
 # delete + undo
 other = next(m for m in msgs if m["subject"].startswith("Invoice"))
@@ -136,7 +137,7 @@ st, r, _ = a.req("POST", "/api/send", {"account_id": acct["id"], "to": "Bob <bob
 check("send", st == 200, r)
 check("in Sent", wait(lambda: fid("sent") and any(x["subject"] == f"Sent by Thunderbird {int(t0)}" for x in
                                                    a.req("GET", f"/api/messages?folder={fid('sent')}")[1]["messages"]), 120))
-st, r, _ = a.req("POST", "/api/send", {"account_id": acct["id"], "to": "carol@friends.test", "subject": "Re: Weekly digest (0)",
+st, r, _ = a.req("POST", "/api/send", {"account_id": acct["id"], "to": "carol@friends.test", "subject": "Re: " + DG,
                                       "html": "<p>Thanks!</p>", "reply_to_id": digest["id"]})
 check("reply", st == 200, r)
 
@@ -144,8 +145,8 @@ check("reply", st == 200, r)
 subprocess.run(SSH + ["docker restart MailHub-TestTB >/dev/null"], timeout=120, creationflags=0x08000000)
 time.sleep(40)
 st, _, _ = a.req("POST", "/api/actions", {"action": "read", "ids": [digest["id"]]})
-check("action after Thunderbird restart", st == 200 and wait(lambda: "\\Seen" in greenmail_flags("Weekly digest (0)"), 90),
-      greenmail_flags("Weekly digest (0)"))
+check("action after Thunderbird restart", st == 200 and wait(lambda: "\\Seen" in greenmail_flags(DG), 90),
+      greenmail_flags(DG))
 a.req("POST", "/api/actions", {"action": "unread", "ids": [digest["id"]]})
 n_before = len(inbox_msgs())
 time.sleep(5)
