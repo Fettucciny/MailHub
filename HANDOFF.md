@@ -98,10 +98,12 @@ the spam filter doesn't use it (it would evict their model).
 
 1. **User:** Azure app registration → client id into Settings → Server (`SETUP-MICROSOFT.md`).
    Then test Outlook.com sign-in, then Illinois (decide on the fallback if blocked).
-2. **User OK needed:** create a GitHub repo (account `Fettucciny`, private or public; private repos
-   have limited free macOS minutes) and push, then run the `apps` workflow. The Windows/macOS/iOS
-   builds have **never run**: expect to fix build errors on the first runs (Swift and Rust were
-   written without a compiler here).
+2. **Done 2026-12-02:** public repo https://github.com/Fettucciny/MailHub (user chose public; history
+   was scanned for secrets first). The `apps` workflow built all three on its first run (~10 min;
+   it runs on pushes under `apps/` or by hand). Installers downloaded to `dist/` (gitignored) with
+   `gh run download <id> -R Fettucciny/MailHub`. The Windows build was started from an
+   `msiexec /a` extraction and showed the server-choice page; not yet tried on an iPhone or Mac.
+   Annotations warn that the v4 actions use Node 20 (still works).
 3. **User:** add `mail.jerry-joy.com` → `http://192.168.50.10:8793` in Cloudflare.
 4. First real accounts: watch the log during the first Gmail sync (large mailboxes: header sync of
    every folder; bodies only for 30 days).

@@ -5,9 +5,11 @@ badge and (on the computers) a tray icon. On first start they ask which server t
 **Anywhere (mail.jerry-joy.com)** once Cloudflare is set up (see `SETUP-CLOUDFLARE.md`), or
 **Home network only** before that.
 
-The apps are built on GitHub's machines (this PC can't build Mac or iPhone apps). Open the repo on
-GitHub → **Actions → apps → Run workflow**; when it finishes, download the files under
-**Artifacts**: `MailHub-Windows`, `MailHub-macOS`, `MailHub-iOS`.
+The apps are built on GitHub's machines (this PC can't build Mac or iPhone apps):
+https://github.com/Fettucciny/MailHub → **Actions → apps** (it runs by itself when the app code
+changes, or **Run workflow**). When it finishes, download the files under **Artifacts**:
+`MailHub-Windows`, `MailHub-macOS`, `MailHub-iOS`. The latest ones are also in the `dist` folder
+next to this file.
 
 ## Windows
 

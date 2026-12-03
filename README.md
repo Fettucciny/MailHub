@@ -25,7 +25,7 @@ Browser · MailHub for Windows · MailHub for macOS · MailHub for iPhone/iPad
 - [x] Apps: Windows and macOS (Tauri), iPhone/iPad (Swift); built by GitHub Actions
 - [ ] Microsoft sign-in registration (you, once: `SETUP-MICROSOFT.md`)
 - [ ] `mail.jerry-joy.com` in the Cloudflare tunnel (you: `SETUP-CLOUDFLARE.md`)
-- [ ] GitHub repo for the app builds (`SETUP-APPS.md`)
+- [x] App builds on GitHub: https://github.com/Fettucciny/MailHub (Actions → apps)
 - [ ] DeskWidget reads mail from MailHub instead of Outlook
 
 ## First start
