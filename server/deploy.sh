@@ -13,6 +13,12 @@ GPU=GPU-64dee857-c843-6d35-1141-6dd6061a477d
 COMMON=(-e TZ=America/Chicago -e HOST_OS=Unraid -e HOST_HOSTNAME=Tower -l net.unraid.docker.managed=dockerman
         --net=bridge --restart=unless-stopped)
 
+build_test() {
+  # the code under test, for tools/test_reset.sh (MailHub-Test); the live server's image is untouched
+  docker build -q -t local/mailhub-server:test "$SRC/core" >/dev/null
+  echo "test image built"
+}
+
 deploy_server() {
   mkdir -p "$APPDATA/server"
   chown 99:100 "$APPDATA/server"
@@ -90,6 +96,7 @@ targets=("$@")
 for t in "${targets[@]}"; do
   case "$t" in
     server) deploy_server ;;
+    test) build_test ;;
     spam) deploy_spam ;;
     bridge) deploy_bridge ;;
     thunderbird) deploy_thunderbird ;;

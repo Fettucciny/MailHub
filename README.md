@@ -71,10 +71,20 @@ MailHub make one called *From Mail*. From then on MailHub adds, for each person 
   meeting time change, 组会通知): a small text model on the server's GPU reads them. It's loaded only when
   needed (about 2.7 GB of GPU memory, for 5 minutes after the last use) and never when the GPU is busy.
 
+Events the model reads out of a mail are added only when they're your own (your booking or appointment,
+or a meeting you're expected at): events listed in newsletters, digests and mass announcements aren't.
+
 Each event says where it came from and links back to the mail. Everything added is listed in
-**Settings → Calendar** with **Remove**; the calendar button on a message (Add to calendar) adds it on request. Events are
+**Settings → Calendar** with **Remove** and **Not relevant**; the calendar button on a message (Add to calendar) adds it on request. Events are
 written without organizer or attendees, so nothing is ever sent to anyone. When you connect, the last
 week's mail is checked too.
+
+- **Not relevant** (also in DeskWidget's calendar popup) takes the event out and teaches MailHub: later events
+  from the same mass-mail sender, or very like it, aren't added; the text model is also told what you rejected.
+  Meetings written to you personally need a much closer match, so a lab meeting isn't caught. Undo puts it back.
+- **Alerts:** only your own meetings and appointments get one (15 minutes before): an invite that lists your
+  address, or a mail written to you personally (for meetings: from someone you've written to). Every other event
+  carries an explicit "no alert", so your iPhone's default alert isn't added to it either.
 
 ## Phishing and scam protection
 

@@ -165,6 +165,10 @@ cal_files = ssh("docker exec MailHub-TestCal sh -c 'cat /data/collections/collec
 check("events stored on the calendar server", cal_files.count("BEGIN:VEVENT") >= 4, cal_files[:400])
 check("no attendees or organizer (nothing gets sent)", "ATTENDEE" not in cal_files and "ORGANIZER" not in cal_files)
 check("link back to the mail", "Added by MailHub" in cal_files)
+# alerts: only the invite that lists alice as an attendee; everything else says "no alert" explicitly
+check("invite listing you gets an alert", ev.get("alert") == 1 and "TRIGGER:-PT15M" in cal_files, ev)
+check("reservation and hotel get no alert", not titled("Girl")[0]["alert"] and not hotel["alert"]
+      and cal_files.count("ACTION:NONE") >= 3, cal_files.count("ACTION:NONE"))
 
 # cancellation removes it
 CANCEL = SEED.split("d = day.strftime")[0] + r'''
@@ -203,6 +207,30 @@ check("'Add to calendar' refuses a suspicious message", st == 409, r)
 normal = next(m for m in a.req("GET", "/api/messages?folder=inbox&limit=100")[1]["messages"] if m["subject"] == "组会通知")
 check("normal mail not flagged", not normal["suspicious"])
 check("no links in what went into the calendar", "[link removed]" not in cal_files or "secure-pay" not in cal_files)
+
+# "Not relevant": out of the calendar, Undo puts it back, and the same sender's next booking isn't added
+girl = titled("Girl")[0]
+st, r, _ = a.req("GET", f"/api/calendar/events?message_id={girl['message_id']}")
+check("events of one message (for DeskWidget)", st == 200 and r["events"][0]["id"] == girl["id"], r)
+on_server = lambda: "Girl" in ssh("docker exec MailHub-TestCal sh -c 'cat /data/collections/collection-root/alice/*/*.ics'")
+st, r, _ = a.req("POST", f"/api/calendar/events/{girl['id']}/irrelevant")
+check("not relevant: taken out", st == 200 and not titled("Girl") and not on_server(), r)
+st, r, _ = a.req("POST", f"/api/calendar/events/{girl['id']}/relevant")
+check("undo puts it back", st == 200 and titled("Girl") and on_server(), r)
+st, r, _ = a.req("POST", f"/api/calendar/events/{girl['id']}/irrelevant")
+AGAIN = SEED.split("d = day.strftime")[0] + r'''
+ld = {"@context": "http://schema.org", "@type": "FoodEstablishmentReservation", "reservationNumber": "OT-99120",
+      "startTime": f"{(day + dt.timedelta(days=3)).isoformat()}T18:00:00-06:00",
+      "reservationFor": {"@type": "FoodEstablishment", "name": "Au Cheval"}}
+send("Your reservation at Au Cheval", "OpenTable <noreply@opentable.test>", "Your table is booked.",
+     html=f'<html><head><script type="application/ld+json">{json.dumps(ld)}</script></head><body><p>Enjoy</p></body></html>')
+s.quit()
+'''
+ssh("docker exec -i MailHub-Test python -", AGAIN.encode())
+check("learned: same sender's next booking skipped",
+      wait(lambda: "skipped 'Au Cheval'" in ssh("docker logs MailHub-Test 2>&1 | grep 'calendar: skipped'"), 180, 5)
+      and not titled("Au Cheval"), events())
+check("other events stay", titled("Project sync") or any(e["source"] == "read" and e["status"] == "added" for e in events()))
 
 print(ssh("docker logs MailHub-Test 2>&1 | grep -i 'calendar\\|text model\\|suspicious' | tail -14"))
 failed = [n for n, ok in results if not ok]

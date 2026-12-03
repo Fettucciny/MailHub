@@ -86,6 +86,15 @@ the spam filter doesn't use it (it would evict their model).
 
 ## 3. Testing (never against real mail)
 
+- Calendar agent rules added 2026-12-03 (`events.py`): events the text model reads are kept only when it says
+  `"personal": true` (newsletters listed 7 open-to-all events in one scan); alerts only for the user's own
+  meetings/appointments (`_alert`), everything else gets `VALARM ACTION:NONE` (else iCloud/iOS add the default
+  alert); "Not relevant" feedback in `cal_feedback` (sender rule for non-personal mail, plus e5 similarity of
+  "title (kind, from sender: subject)": 0.87, or 0.92 for personal mail; calibration in the code comment).
+  API: `GET /api/calendar/events?message_id=`, `POST /api/calendar/events/{id}/irrelevant|relevant`.
+  DeskWidget's calendar popup uses these (its `services/mailhub.py`).
+- `bash tools/test_reset.sh` first builds `local/mailhub-server:test` from this folder (`deploy.py test`), so tests
+  run the code you're working on; before 2026-12-03 they ran the last *deployed* image.
 - `bash tools/test_reset.sh`: recreates `MailHub-Test` (:8795, data `/mnt/user/appdata/mailhub/test`,
   DEBUG log) and restarts `MailHub-TestMail` (GreenMail 2.1.2: users `alice@test.local`/`alicepw1`,
   `bob@test.local`/`bobpw123`; IMAPS 3993, SMTPS 3465, SMTP 3025, bound to 172.17.0.1), then seeds it.
