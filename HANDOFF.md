@@ -104,6 +104,14 @@ the spam filter doesn't use it (it would evict their model).
   autostart switches), not from Docker's restart policy. `MailHub-Spam` and `MailHub-Server` were
   added on 2026-12-02 (backup of the old list: `appdata/mailhub/unraid-autostart.bak-20261202`).
   Order now: Spam, Thunderbird, Bridge, Server. The test containers are not on it.
+- Docker tab: the four live containers sit in a FolderView3 folder **MailHub** (`/boot/config/plugins/folder.view3/docker.json`,
+  created 2026-12-02 through the plugin's `updateFolder`; backup `docker.json.bak-mailhub`). Icons:
+  `server/icons/*.png` (drawn by `tools/make_docker_icons.py`), loaded from the public repo's raw URLs
+  (templates `<Icon>` + `net.unraid.docker.icon` labels in `deploy.sh`). Unraid caches icons in
+  `/var/lib/docker/unraid/images/<name>-icon.png`: delete those to make it re-fetch.
+- Test containers are created by `tools/test_reset.sh` / `tools/test_tb.sh` and can be removed between test
+  sessions (`docker rm -f MailHub-Test MailHub-TestMail MailHub-TestTB MailHub-TestBridge`). Remove dangling
+  images after deploys (`docker image prune -f`; each deploy leaves the old image behind).
 - Don't touch other containers (Nextcloud, Immich, Plex, Stash, *arr, Ollama, Tdarr…).
 
 ## 5. Provider facts
