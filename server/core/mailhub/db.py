@@ -57,6 +57,10 @@ CREATE TABLE IF NOT EXISTS cal_events (
   title TEXT, start REAL, end REAL, all_day INTEGER, location TEXT, href TEXT, status TEXT NOT NULL, error TEXT,
   created REAL, updated REAL, UNIQUE(user_id, key));
 CREATE TABLE IF NOT EXISTS cal_seen (message_id INTEGER PRIMARY KEY, ts REAL, result TEXT);
+CREATE TABLE IF NOT EXISTS cal_feedback (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, event_id INTEGER, message_id INTEGER, from_addr TEXT,
+  personal INTEGER, kind TEXT, title TEXT, subject TEXT, vec BLOB, ts REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS cal_feedback_user ON cal_feedback(user_id);
 """
 
 
@@ -76,6 +80,10 @@ class DB:
             for col, decl in (("risk", "INTEGER"), ("risk_note", "TEXT")):
                 if col not in have:
                     self.conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {decl}")
+            have = {r[1] for r in self.conn.execute("PRAGMA table_info(cal_events)")}
+            for col, decl in (("ics", "TEXT"), ("alert", "INTEGER")):
+                if col not in have:
+                    self.conn.execute(f"ALTER TABLE cal_events ADD COLUMN {col} {decl}")
 
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:
         with self.lock:

@@ -1003,7 +1003,45 @@ async def send(request):
 # ====================================================================== calendar (meetings and reservations from mail)
 def _cal_json(r) -> dict:
     return {k: r[k] for k in ("id", "message_id", "source", "kind", "title", "start", "end", "all_day", "location",
-                              "status", "error", "created")}
+                              "status", "error", "created", "alert")}
+
+
+@routes.get("/api/calendar/events")
+async def calendar_events(request):
+    """The events MailHub added from one message (?message_id=), for apps that show the calendar."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    rows = hub.db.q("SELECT * FROM cal_events WHERE user_id=? AND message_id=? ORDER BY start",
+                    (u["id"], int(request.query["message_id"])))
+    return web.json_response({"events": [_cal_json(r) for r in rows]})
+
+
+@routes.post("/api/calendar/events/{id}/irrelevant")
+async def calendar_irrelevant(request):
+    """'Not relevant': out of the calendar, and similar events aren't added again."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    try:
+        done = await asyncio.to_thread(hub.calendar.mark_irrelevant, u["id"], int(request.match_info["id"]))
+    except KeyError:
+        return jerr(404, "event not found")
+    except CalDAVError as e:
+        return jerr(502, str(e))
+    return web.json_response({"ok": True, **done})
+
+
+@routes.post("/api/calendar/events/{id}/relevant")
+async def calendar_relevant(request):
+    """Undo of 'not relevant'."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    try:
+        done = await asyncio.to_thread(hub.calendar.mark_relevant, u["id"], int(request.match_info["id"]))
+    except KeyError:
+        return jerr(404, "event not found")
+    except CalDAVError as e:
+        return jerr(502, str(e))
+    return web.json_response({"ok": True, **done})
 
 
 @routes.get("/api/calendar")

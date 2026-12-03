@@ -786,8 +786,16 @@ async function tabCalendar(body, reload) {
   const rows = h("div", { class: "rows" }, r.events.length ? r.events.map((e) => h("div", {},
     h("div", { class: "grow" }, h("div", {}, `${e.title}`),
       h("div", { class: "sub" }, `${fmtWhen(e)}${e.location ? " · " + e.location : ""} · ${SRC[e.source] || e.source}`
-        + (e.status === "added" ? "" : e.status === "failed" ? ` · couldn't save: ${e.error}` : ` · ${e.status}`))),
+        + (e.alert ? " · 🔔 alert" : "")
+        + (e.status === "added" ? "" : e.status === "failed" ? ` · couldn't save: ${e.error}`
+          : e.status === "irrelevant" ? " · not relevant (similar events won't be added)" : ` · ${e.status}`))),
     e.message_id ? h("button", { class: "btn", onclick: () => { document.querySelector(".overlay")?.remove(); location.hash = `#m=${e.message_id}`; } }, "Mail") : null,
+    e.status === "added" ? h("button", { class: "btn", title: "Take it out and don't add events like it again", onclick: async () => {
+      try { await api("POST", `/api/calendar/events/${e.id}/irrelevant`); toast("Not relevant: similar events won't be added"); reload(); } catch (ex) { fail(ex); }
+    } }, "Not relevant") : null,
+    e.status === "irrelevant" ? h("button", { class: "btn", onclick: async () => {
+      try { await api("POST", `/api/calendar/events/${e.id}/relevant`); toast("Back in your calendar"); reload(); } catch (ex) { fail(ex); }
+    } }, "Undo") : null,
     e.status === "added" ? h("button", { class: "btn", onclick: async () => {
       try { await api("POST", `/api/calendar/events/${e.id}/remove`); toast("Removed from your calendar"); reload(); } catch (ex) { fail(ex); }
     } }, "Remove") : null)) : h("p", { class: "help" }, "Nothing added yet."));
