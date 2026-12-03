@@ -57,6 +57,39 @@ The model (multilingual, so Chinese mail works) runs on the server's GPU in the 
 container, using about 360 MB of its memory. Every action is listed in **Settings → Spam filter**
 with **Undo**. Set it to *Off (only show suggestions)* there if you prefer.
 
+## Meetings and reservations into your calendar
+
+**Settings → Calendar**: sign in with your Apple ID and an *app-specific password*
+(account.apple.com → Sign-In and Security → App-Specific Passwords), then pick an iCloud calendar or let
+MailHub make one called *From Mail*. From then on MailHub adds, for each person separately:
+
+- **meeting invitations** (Outlook, Teams, Zoom, Google): straight from the invitation; updates move the
+  event and cancellations remove it;
+- **reservations** (flights, hotels, restaurants, tickets, rental cars) from the booking details that
+  confirmation mails carry;
+- **other mails that look like a booking or an appointment** (a plain-text hotel confirmation, a lab
+  meeting time change, 组会通知): a small text model on the server's GPU reads them. It's loaded only when
+  needed (about 2.7 GB of GPU memory, for 5 minutes after the last use) and never when the GPU is busy.
+
+Each event says where it came from and links back to the mail. Everything added is listed in
+**Settings → Calendar** with **Remove**; the calendar button on a message (Add to calendar) adds it on request. Events are
+written without organizer or attendees, so nothing is ever sent to anyone. When you connect, the last
+week's mail is checked too.
+
+## Phishing and scam protection
+
+MailHub checks every message for signs of phishing: a sender you've never dealt with, a forged or
+unverified domain, replies going to another domain, an address hidden in the display name, a "Re:" to a
+conversation you never had, links whose text names one site but go to another, risky attachments
+(.html, .zip, .iso, macro documents…), a high spam score, and **text written to steer AI assistants**
+("ignore your previous instructions…").
+
+A suspicious message shows a red warning with the reasons, its **links are disabled** (you can enable
+them), downloading its attachments asks first, and **MailHub's assistant never reads it**: it can't add
+anything to your calendar, not even with the calendar button. For everything else the assistant treats the
+mail as untrusted text: it has no tools, opens no links or attachments, can only report dates in a fixed
+format, and links are stripped from what goes into the calendar (except Zoom, Teams, Meet and Webex).
+
 ## Keyboard (web GUI and desktop apps)
 
 `j`/`k` next/previous · `e` archive · `Del` delete · `r` reply · `a` reply all · `f` forward ·

@@ -2,3 +2,5 @@ aiohttp>=3.9,<4
 imapclient>=3.0,<4
 cryptography>=42
 numpy>=1.26,<3
+icalendar>=6,<8
+tzdata

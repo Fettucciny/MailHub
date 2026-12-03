@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import urllib.request
 
 import numpy as np
+
+from . import mime, risk
 
 log = logging.getLogger("mailhub.spam")
 
@@ -141,6 +144,37 @@ class SpamFilter:
             except Exception:  # noqa: BLE001
                 log.exception("spam decision failed for %s", r["id"])
         self.dirty[user["id"]] = self.dirty.get(user["id"], 0) + len(order)
+        for r in order:
+            try:
+                self._assess_risk(user["id"], acct, r["id"])
+            except Exception:  # noqa: BLE001
+                log.exception("risk check failed for %s", r["id"])
+        # meetings and reservations (after the spam decision, so Junk is skipped; reuses the embeddings)
+        fresh = self.db.q(f"SELECT m.id, m.date, f.special FROM messages m JOIN folders f ON f.id=m.folder_id "
+                          f"WHERE m.id IN ({marks})", ids)
+        self.app.calendar.consider(acct, fresh)
+
+    def _assess_risk(self, user_id: int, acct, msg_id: int) -> None:
+        """Phishing signs (risk.py): agents skip suspicious mail, the reader warns and disables links."""
+        import os
+        r = self.db.one("SELECT * FROM messages WHERE id=?", (msg_id,))
+        path = self.app.cache_path(acct["id"], msg_id)
+        if r is None or not os.path.exists(path):
+            return
+        with open(path, "rb") as fh:
+            p = mime.Parsed(fh.read())
+        refs = re.findall(r"<[^>]+>", r["refs"] or "")[:30]
+        known = set()
+        if refs:
+            marks = ",".join("?" * len(refs))
+            known = {x["msgid"] for x in self.db.q(
+                f"SELECT m.msgid FROM messages m JOIN accounts a ON a.id=m.account_id WHERE a.user_id=? "
+                f"AND m.msgid IN ({marks})", (user_id, *refs))}
+        score, why = risk.assess(r, self.sender_facts(user_id, r["from_addr"]), p, known, r["spam_p"])
+        self.db.x("UPDATE messages SET risk=?, risk_note=? WHERE id=?",
+                  (score, json.dumps(why, ensure_ascii=False) if why else None, msg_id))
+        if score >= risk.SUSPICIOUS:
+            log.info("message %s looks suspicious (%d): %s", msg_id, score, "; ".join(why))
 
     def score(self, user_id: int, r, vec, facts) -> float | None:
         m = self.models.get(user_id)
@@ -202,8 +236,27 @@ class SpamFilter:
         self.dirty[user_id] = self.dirty.get(user_id, 0) + 50  # retrain soon
 
     # -------------------------------------------------------------- training (background)
+    def _backfill_risk(self) -> None:
+        """Phishing check for mail that arrived before it existed (recent mail with a cached body)."""
+        rows = self.db.q("SELECT m.id, m.account_id, a.user_id FROM messages m JOIN accounts a ON a.id=m.account_id "
+                         "WHERE m.risk IS NULL AND m.body_cached=1 ORDER BY m.date DESC LIMIT 5000")
+        flagged = 0
+        for r in rows:
+            try:
+                self._assess_risk(r["user_id"], {"id": r["account_id"]}, r["id"])
+                flagged += (self.db.one("SELECT risk FROM messages WHERE id=?", (r["id"],))["risk"] or 0) >= risk.SUSPICIOUS
+            except Exception:  # noqa: BLE001
+                log.debug("risk backfill failed for %s", r["id"], exc_info=True)
+            time.sleep(0.01)
+        if rows:
+            log.info("phishing check of %d earlier messages: %d look suspicious", len(rows), flagged)
+
     def _trainer(self) -> None:
         time.sleep(20)
+        try:
+            self._backfill_risk()
+        except Exception:  # noqa: BLE001
+            log.exception("risk backfill failed")
         last_full: dict[int, float] = {}
         while True:
             for u in self.db.q("SELECT id FROM users"):
