@@ -36,7 +36,8 @@ Browser · MailHub for Windows · MailHub for macOS · MailHub for iPhone/iPad
 3. Each person signs in and adds their accounts in **Settings → Mail accounts**:
    - **Gmail**: an *app password* (Google Account → Security → 2-Step Verification → App passwords).
    - **QQ Mail**: the *授权码* (QQ Mail → 设置 → 账号 → turn on IMAP/SMTP → 生成授权码).
-   - **Outlook.com / Hotmail / Illinois**: Microsoft sign-in with a code (needs `SETUP-MICROSOFT.md` once).
+   - **Outlook.com / Hotmail**: Microsoft sign-in with a code (needs `SETUP-MICROSOFT.md` once).
+   - **Illinois**: through the Thunderbird on the server (admin only; see `SETUP-MICROSOFT.md`).
    - **iCloud**: an app-specific password from account.apple.com.
 
 Mail stays on Gmail/Outlook/QQ's servers; MailHub keeps a copy for speed and search

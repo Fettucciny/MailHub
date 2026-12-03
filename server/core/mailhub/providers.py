@@ -39,6 +39,14 @@ PRESETS = {
         "help": "account.apple.com → Sign-In and Security → App-Specific Passwords.",
         "help_url": "https://account.apple.com/",
     },
+    "thunderbird": {
+        # accounts that only allow approved apps (Illinois): Thunderbird on the server signs in, MailHub
+        # reads through it. Admins only: whoever adds it reads that Thunderbird account's mail.
+        "label": "Through Thunderbird on the server", "kind": "thunderbird", "admin_only": True,
+        "help": "For accounts that block MailHub but allow Thunderbird (such as Illinois). First sign the "
+                "account in to the server's Thunderbird (from home), then pick it here.",
+        "help_url": "https://192.168.50.10:5800/",
+    },
     "custom": {
         "label": "Other (IMAP)", "kind": "imap", "imap": (None, 993), "smtp": (None, 465, "ssl"),
         "saves_sent": 0, "secret_label": "Password",

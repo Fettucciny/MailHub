@@ -46,11 +46,21 @@ seconds later.
 The university may only allow apps its IT department has approved. If the Illinois sign-in shows
 *Need admin approval* or *unverified app*:
 
-- If the page offers a **request approval** form, you can send it (Illinois IT decides).
-- Otherwise, keep Illinois in the Thunderbird container that's already set up on the server
-  (`http://192.168.50.10:5800`, LAN only), which Illinois allows. MailHub's other accounts are not
-  affected. Ask Claude to connect that container's bridge to MailHub as a "Thunderbird" account
-  if you go this way.
+It does (checked 2026-12-02). Illinois allows Thunderbird, so MailHub reads Illinois through the
+Thunderbird that runs on the server (`MailHub-Thunderbird`):
+
+1. **Once:** set the password of Thunderbird's web page. In Unraid, click the **>_** terminal icon
+   and run `docker exec -it MailHub-Thunderbird webauth-user add mailhub` (type a password twice).
+2. From home, open **https://192.168.50.10:5800** (accept the certificate warning: the server made
+   its own certificate), log in as `mailhub`, and add the account in Thunderbird: ☰ → Account
+   Settings → Account Actions → Add Mail Account → your Illinois address → OAuth2 → NetID + Duo.
+3. In MailHub (household admin): **Settings → Mail accounts → Through Thunderbird on the server** →
+   **Add** next to the Illinois address.
+
+Reading, archiving, deleting, moving, flags, sending and the spam filter all work as for the other
+accounts. If Illinois ever signs Thunderbird out (password change, about every 90 days without use),
+the account shows an error in MailHub: sign in again on Thunderbird's page. Only the admin can add
+these accounts, because whoever adds one reads that Thunderbird account's mail.
 
 ## Notes
 

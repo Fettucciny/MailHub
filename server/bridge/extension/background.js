@@ -32,6 +32,27 @@ function headerOut(m) {
   };
 }
 
+function compactOut(m) {
+  return {
+    id: m.id, mid: m.headerMessageId, date: m.date ? new Date(m.date).getTime() : 0, author: m.author,
+    to: m.recipients, cc: m.ccList, subject: m.subject, read: !!m.read, flagged: !!m.flagged, size: m.size,
+  };
+}
+
+// a MessageList can be paged (100 per page): follow it to the end
+async function allMessages(list) {
+  const out = list.messages.slice();
+  let id = list.id;
+  while (id) {
+    const page = await messenger.messages.continueList(id);
+    out.push(...page.messages);
+    id = page.id;
+  }
+  return out;
+}
+
+const moveWaiters = [];
+
 function listOut(list) {
   return { listId: list.id || null, messages: list.messages.map(headerOut) };
 }
@@ -61,7 +82,7 @@ const METHODS = {
   async accounts() {
     const accounts = await messenger.accounts.list(true);
     return accounts.map(a => ({
-      id: a.id, name: a.name, type: a.type,
+      id: a.id, name: a.name, type: a.type, rootFolderId: a.rootFolder ? a.rootFolder.id : null,
       identities: (a.identities || []).map(i => ({ id: i.id, name: i.name, email: i.email, label: i.label })),
       folders: ((a.rootFolder && a.rootFolder.subFolders) || []).map(folderOut),
     }));
@@ -81,6 +102,36 @@ const METHODS = {
   async abort({ listId }) {
     await messenger.messages.abortList(listId);
     return true;
+  },
+  // every message of a folder in one reply, compact: what MailHub needs to keep its copy in step
+  async listAll({ folderId }) {
+    const out = [];
+    for (const m of await allMessages(await messenger.messages.list(folderId))) out.push(compactOut(m));
+    return out;
+  },
+  // move and report the moved messages' new ids ({old id: new id}); Thunderbird gives them only in onMoved
+  async moveIds({ ids, folderId }) {
+    const want = new Set(ids);
+    const map = {};
+    let finish;
+    const done = new Promise(resolve => { finish = resolve; });
+    const waiter = (from, to) => {
+      from.forEach((m, i) => {
+        if (want.has(m.id) && to[i]) { map[m.id] = to[i].id; want.delete(m.id); }
+      });
+      if (!want.size) finish();
+    };
+    moveWaiters.push(waiter);
+    try {
+      await messenger.messages.move(ids, folderId);
+      await Promise.race([done, new Promise(r => setTimeout(r, 15000))]);
+    } finally {
+      moveWaiters.splice(moveWaiters.indexOf(waiter), 1);
+    }
+    return map;
+  },
+  async createFolder({ parentId, name }) {
+    return folderOut(await messenger.folders.create(parentId, name));
   },
 
   // queryInfo as in messenger.messages.query; dates as ISO strings
@@ -175,8 +226,12 @@ messenger.messages.onNewMailReceived.addListener(
   (folder, list) => emit("newMail", { folder: folderOut(folder), messages: list.messages.map(headerOut) }), true);
 messenger.messages.onUpdated.addListener(
   (message, changed) => emit("updated", { message: headerOut(message), changed }));
-messenger.messages.onMoved.addListener(
-  (from, to) => emit("moved", { from: from.messages.map(headerOut), to: to.messages.map(headerOut) }));
+messenger.messages.onMoved.addListener(async (fromList, toList) => {
+  const from = await allMessages(fromList);
+  const to = await allMessages(toList);
+  for (const w of moveWaiters.slice()) w(from, to);
+  emit("moved", { from: from.map(headerOut), to: to.map(headerOut) });
+});
 messenger.messages.onDeleted.addListener(
   list => emit("deleted", { messages: list.messages.map(headerOut) }));
 messenger.folders.onFolderInfoChanged.addListener(

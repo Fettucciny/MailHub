@@ -26,6 +26,7 @@ from .imap_sync import AccountWorker
 from .providers import PRESETS, SPECIAL_ORDER
 from .security import tls_context, Throttle, Vault, check_password, hash_password, is_lan, new_token, token_hash
 from .spam import SpamFilter
+from .tb_sync import Bridge, BridgeDown, BridgeError, ThunderbirdWorker
 
 log = logging.getLogger("mailhub")
 DATA = os.environ.get("MAILHUB_DATA", "/data")
@@ -88,7 +89,8 @@ class MailHub:
         old = self.workers.pop(account_id, None)
         if old:
             old.stop()
-        w = AccountWorker(self, account_id)
+        a = self.db.one("SELECT kind FROM accounts WHERE id=?", (account_id,))
+        w = (ThunderbirdWorker if a and a["kind"] == "thunderbird" else AccountWorker)(self, account_id)
         self.workers[account_id] = w
         w.start()
 
@@ -219,7 +221,8 @@ async def state(request):
                                          "is_admin": bool(u["is_admin"]), "spam_mode": u["spam_mode"]},
         "ms_configured": bool(hub.db.get_setting("ms_client_id")),
         "presets": {k: {kk: v[kk] for kk in ("label", "kind", "secret_label", "help", "help_url") if kk in v}
-                    for k, v in PRESETS.items()},
+                    for k, v in PRESETS.items()
+                    if not v.get("admin_only") or (u is not None and u["is_admin"])},
     })
 
 
@@ -534,6 +537,58 @@ async def ms_poll(request):
     if not f or f["user_id"] != u["id"]:
         return jerr(404, "unknown sign-in")
     return web.json_response({k: f[k] for k in ("state", "error", "account_id")})
+
+
+@routes.get("/api/thunderbird/accounts")
+async def tb_accounts(request):
+    """Accounts signed in to the server's Thunderbird, and which MailHub account (if any) reads each."""
+    hub: MailHub = request.app["hub"]
+    admin_of(request)
+    try:
+        accts = await asyncio.to_thread(Bridge().accounts)
+    except BridgeDown as e:
+        return jerr(503, f"Thunderbird isn't reachable: {e}")
+    except BridgeError as e:
+        return jerr(502, str(e))
+    claimed = {r["imap_host"]: r for r in hub.db.q(
+        "SELECT a.imap_host, u.display FROM accounts a JOIN users u ON u.id=a.user_id WHERE a.kind='thunderbird'")}
+    out = []
+    for a in accts:
+        if a.get("type") not in ("imap", "pop3", "ews", "owl", "exchange"):
+            continue  # Local Folders, news, feeds
+        ident = (a.get("identities") or [{}])[0]
+        out.append({"id": a["id"], "name": a.get("name"), "email": ident.get("email") or a.get("name"),
+                    "type": a.get("type"), "used_by": claimed[a["id"]]["display"] if a["id"] in claimed else None})
+    return web.json_response(out)
+
+
+@routes.post("/api/accounts/thunderbird")
+async def tb_add(request):
+    hub: MailHub = request.app["hub"]
+    u = admin_of(request)
+    b = await request.json()
+    tb_id = str(b.get("tb_account") or "")
+    try:
+        accts = await asyncio.to_thread(Bridge().accounts)
+    except (BridgeDown, BridgeError) as e:
+        return jerr(503, f"Thunderbird isn't reachable: {e}")
+    acc = next((a for a in accts if a["id"] == tb_id), None)
+    if acc is None:
+        return jerr(404, "Thunderbird doesn't have that account")
+    if hub.db.one("SELECT id FROM accounts WHERE kind='thunderbird' AND imap_host=?", (tb_id,)):
+        return jerr(409, "this Thunderbird account is already in MailHub")
+    ident = (acc.get("identities") or [{}])[0]
+    email_addr = ident.get("email") or acc.get("name") or tb_id
+    if hub.db.one("SELECT id FROM accounts WHERE user_id=? AND lower(email)=lower(?)", (u["id"], email_addr)):
+        return jerr(409, "this address is already added")
+    aid = hub.db.x(
+        "INSERT INTO accounts(user_id, kind, preset, email, name, imap_host, username, saves_sent, created) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (u["id"], "thunderbird", "thunderbird", email_addr, ident.get("name") or u["display"], tb_id, email_addr, 1,
+         time.time()))
+    hub.start_worker(aid)
+    log.info("thunderbird account %s added for user %s", aid, u["id"])
+    return web.json_response(_account_json(hub, hub.db.one("SELECT * FROM accounts WHERE id=?", (aid,))))
 
 
 def _owned_account(hub, u, aid):
