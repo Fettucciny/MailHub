@@ -9,6 +9,10 @@ You do this once for the whole household. It takes about 5 minutes.
 
 1. Open https://entra.microsoft.com and sign in with your Microsoft account (your Outlook.com or
    Hotmail address is fine). If it asks, let it create a default directory: that's free.
+   If it says your account has no directory or doesn't exist in tenant "Microsoft Services" (common
+   for personal accounts), try https://portal.azure.com → **App registrations** instead; if that
+   also refuses, sign up for the free Azure account (it creates a directory; it asks for a card to
+   verify identity but doesn't charge for this).
 2. Go to **Identity → Applications → App registrations → New registration**.
    - **Name:** `MailHub`
    - **Supported account types:** *Accounts in any organizational directory and personal Microsoft
@@ -18,9 +22,10 @@ You do this once for the whole household. It takes about 5 minutes.
 3. On the new app's page, open **Authentication**, scroll to **Advanced settings**, set
    **Allow public client flows** to **Yes**, and click **Save**. MailHub uses the "sign in on another
    device with a code" flow, which needs this. There is no client secret, so nothing expires.
-4. Open **API permissions → Add a permission → APIs my organization uses**, search for
-   **Office 365 Exchange Online**, choose **Delegated permissions**, tick **IMAP.AccessAsUser.All**
-   and **SMTP.Send**, and click **Add permissions**. (Microsoft Graph's `User.Read` can stay.)
+4. Open **API permissions → Add a permission → Microsoft Graph → Delegated permissions**, tick
+   **IMAP.AccessAsUser.All**, **SMTP.Send** and **offline_access** (use the search box), and click
+   **Add permissions**. `User.Read` can stay. (This list is only informational: MailHub asks for
+   these at sign-in anyway, so a missing one isn't fatal.)
 5. Go back to **Overview** and copy the **Application (client) ID** (it looks like
    `1a2b3c4d-....`).
 
