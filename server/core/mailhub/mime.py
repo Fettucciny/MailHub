@@ -164,9 +164,13 @@ _META_CSP = re.compile(r"<meta[^>]+http-equiv\s*=\s*[\"']?content-security-polic
 _SCRIPT = re.compile(r"<script\b.*?</script\s*>", re.S | re.I)
 
 
-def display_html(p: Parsed, message_id: int) -> str:
+_HREF = re.compile(r"(<a\b[^>]*?)\bhref\s*=", re.I)
+
+
+def display_html(p: Parsed, message_id: int, links: bool = True) -> str:
     """The message's own HTML, kept as designed: scripts removed (also blocked by CSP), cid:
-    images pointed at the API, tracking pixels (images 0-3 px wide and tall) dropped."""
+    images pointed at the API, tracking pixels (images 0-3 px wide and tall) dropped.
+    links=False (suspicious mail): links stay visible but can't be clicked."""
     if p.html:
         h = p.html
     else:
@@ -178,6 +182,9 @@ def display_html(p: Parsed, message_id: int) -> str:
     h = _META_CSP.sub("", h)
     h = _IMG_TINY.sub("", h)
     h = _CID.sub(lambda m: f"{m.group(1)}/api/messages/{message_id}/cid/{m.group(2)}", h)
+    if not links:
+        h = _HREF.sub(r"\1data-blocked-href=", h)
+        h = ('<style>a[data-blocked-href]{cursor:not-allowed;text-decoration:line-through dotted}</style>' + h)
     base = '<base target="_blank">'
     if re.search(r"<head[^>]*>", h, re.I):
         h = re.sub(r"(<head[^>]*>)", r"\1" + base, h, count=1, flags=re.I)

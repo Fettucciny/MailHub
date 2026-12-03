@@ -78,6 +78,7 @@ const ICONS = {
   back: '<path d="M15 5 8 12l7 7"/>', menu: '<path d="M4 7h16M4 12h16M4 17h16"/>', settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   clip: '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7"/>',
   check: '<path d="m5 12 5 5 9-10"/>', shield: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>', move: '<path d="M3 6h6l2 2h10v11H3zM10 13h6M13 10l3 3-3 3"/>',
   logout: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>', pen: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>',
@@ -395,6 +396,7 @@ function renderReader(m) {
     isJunk ? h("button", { class: "icon-btn", title: "Not spam", onclick: () => act("notspam") }, icon("shield"), "Not spam")
       : h("button", { class: "icon-btn", title: "Spam", onclick: () => act("spam") }, icon("junk")),
     h("button", { class: "icon-btn", title: "Move", onclick: (e) => moveMenu(e.currentTarget, m) }, icon("move")),
+    h("button", { class: "icon-btn", title: "Add to calendar", onclick: (e) => addToCalendar(e.currentTarget, m) }, icon("calendar")),
     h("button", { class: "icon-btn", title: "More", onclick: (e) => messageMenu(e.currentTarget, m) }, icon("more")));
   const to = (m.to || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(", ");
   const cc = (m.cc || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(", ");
@@ -406,12 +408,23 @@ function renderReader(m) {
       h("div", { class: "when" }, fmtDate(m.date, true))));
   const parts = [bar, head];
   if (m.spam_note && !m.spam_note.startsWith("suggest")) parts.push(h("div", { class: "spam-note" }, "MailHub spam filter: ", m.spam_note.replace(/^\w+: /, (s) => s.startsWith("rescue") ? "rescued from junk because " : "moved to junk because ")));
-  if (m.attachments.length) {
-    parts.push(h("div", { class: "atts" }, m.attachments.map((a) => h("a", { class: "att", href: `/api/messages/${m.id}/att/${a.index}?download=1`, download: a.name, title: a.name },
-      icon("clip"), h("span", { class: "n" }, a.name), h("span", { class: "s" }, fmtSize(a.size))))));
-  }
   const frame = h("iframe", { class: "mail-frame", sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
     referrerpolicy: "no-referrer", src: `/api/messages/${m.id}/body`, title: "Message" });
+  if (m.suspicious) {
+    const btn = h("button", { class: "btn", onclick: () => {
+      if (!confirm("Enable the links in this message? Only do this if you're sure it's genuine.")) return;
+      frame.src = `/api/messages/${m.id}/body?links=1`; btn.remove(); } }, "Enable links");
+    parts.push(h("div", { class: "risk-note" }, h("b", {}, "Careful: this message looks like phishing or a scam."),
+      h("ul", {}, (m.risk_reasons || []).map((r) => h("li", {}, r))),
+      h("div", {}, "Its links are disabled and MailHub's assistant won't read it. Don't open attachments or reply with personal details unless you're sure. "),
+      h("div", { style: { display: "flex", gap: "8px", marginTop: "6px" } }, btn,
+        h("button", { class: "btn", onclick: () => act("spam") }, icon("junk"), " Move to junk"))));
+  }
+  if (m.attachments.length) {
+    parts.push(h("div", { class: "atts" }, m.attachments.map((a) => h("a", { class: "att", href: `/api/messages/${m.id}/att/${a.index}?download=1`, download: a.name, title: a.name,
+      onclick: (e) => { if (m.suspicious && !confirm(`${a.name} comes from a suspicious message. Download it anyway?`)) e.preventDefault(); } },
+      icon("clip"), h("span", { class: "n" }, a.name), h("span", { class: "s" }, fmtSize(a.size))))));
+  }
   frame.addEventListener("load", () => fitFrame(frame));
   parts.push(h("div", { class: "frame-wrap" }, frame));
   $reader.replaceChildren(...parts);
@@ -591,7 +604,7 @@ async function compose({ mode, msg, to }) {
 // ------------------------------------------------------------------ settings
 async function settings(tab = "accounts") {
   const body = h("div", { class: "modal-body" });
-  const tabs = [["accounts", "Mail accounts"], ["spam", "Spam filter"], ["profile", "Profile"]];
+  const tabs = [["accounts", "Mail accounts"], ["spam", "Spam filter"], ["calendar", "Calendar"], ["profile", "Profile"]];
   if (S.me.is_admin) tabs.push(["household", "Household"], ["server", "Server"]);
   const tabBar = h("div", { class: "tabs" });
   const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) close(); } }, h("div", { class: "modal" },
@@ -605,7 +618,7 @@ async function settings(tab = "accounts") {
   const show = (t) => {
     tabBar.replaceChildren(...tabs.map(([id, name]) => h("div", { class: "tab" + (id === t ? " active" : ""), onclick: () => show(id) }, name)));
     body.replaceChildren(h("div", { class: "help" }, "Loading…"));
-    ({ accounts: tabAccounts, spam: tabSpam, profile: tabProfile, household: tabHousehold, server: tabServer })[t](body, () => show(t));
+    ({ accounts: tabAccounts, spam: tabSpam, calendar: tabCalendar, profile: tabProfile, household: tabHousehold, server: tabServer })[t](body, () => show(t));
   };
   show(tab);
 }
@@ -708,6 +721,87 @@ function changeSecret(a, reload) {
   api("PATCH", `/api/accounts/${a.id}`, { secret: v }).then(() => { toast("Updated"); reload(); }).catch(fail);
 }
 
+async function addToCalendar(btn, m) {
+  btn.disabled = true;
+  toast("Reading the message for dates…");
+  try {
+    const r = await api("POST", `/api/messages/${m.id}/calendar`);
+    if (!r.done.length) toast("No meeting or reservation found in this message (or it's already in your calendar).");
+    else toast(r.done.map((d) => `${d.action === "added" ? "Added" : d.action === "updated" ? "Updated" : "Removed"}: ${d.title}`).join(" · "));
+  } catch (e) { fail(e); }
+  btn.disabled = false;
+}
+
+function fmtWhen(e) {
+  const s = new Date(e.start * 1000);
+  if (e.all_day) {
+    const end = new Date((e.end - 1) * 1000);
+    const d = (x) => x.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+    return end.toDateString() === s.toDateString() ? d(s) : `${d(s)} – ${d(end)}`;
+  }
+  return s.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+async function tabCalendar(body, reload) {
+  const r = await api("GET", "/api/calendar");
+  const SRC = { invite: "invitation", reservation: "reservation", read: "read by the text model" };
+  const model = r.model && r.model.model ? `Text model: ${r.model.model.split("/").pop()} (${r.model.state})` : "Text model: not reachable";
+  const intro = h("p", { class: "help" }, "MailHub adds meetings and reservations from your mail to your calendar: invitations and ",
+    "booking confirmations directly, other mails that look like bookings are read by a small text model on the home ",
+    "server's GPU (loaded only when needed). Nothing is ever sent to anyone. ", model, ".");
+  if (!r.connected) {
+    const f = {};
+    const err = h("div", { class: "error" });
+    const pick = h("div");
+    const btn = h("button", { class: "btn primary", type: "submit" }, "Sign in");
+    const form = h("form", { onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = ""; btn.disabled = true; btn.textContent = "Signing in…";
+      const creds = { server: f.server.value, username: f.username.value, password: f.password.value };
+      try {
+        const c = await api("POST", "/api/calendar/calendars", creds);
+        const sel = h("select", {}, c.calendars.map((x) => h("option", { value: x.url }, x.name)),
+          h("option", { value: "" }, "A new calendar named “From Mail”"));
+        pick.replaceChildren(h("label", { class: "field" }, h("span", {}, "Add events to"), sel),
+          h("button", { class: "btn primary", type: "button", onclick: async () => {
+            try {
+              const res = await api("POST", "/api/calendar", sel.value ? { ...creds, cal_url: sel.value } : { ...creds, create_name: "From Mail" });
+              toast(`Connected to ${res.calendar}. Looking at the last week's mail…`); reload();
+            } catch (ex) { err.textContent = ex.message; }
+          } }, "Use this calendar"));
+        btn.textContent = "Signed in";
+      } catch (ex) { err.textContent = ex.message; btn.disabled = false; btn.textContent = "Sign in"; }
+    } }, h("h4", {}, "Connect your iCloud calendar"),
+      h("p", { class: "help" }, "Use your Apple ID and an app-specific password (account.apple.com → Sign-In and Security → App-Specific Passwords). ",
+        h("a", { href: "https://account.apple.com/", target: "_blank", rel: "noopener" }, "Open")),
+      h("label", { class: "field" }, h("span", {}, "Apple ID"), f.username = h("input", { type: "email", required: true, value: r.username || "" })),
+      h("label", { class: "field" }, h("span", {}, "App-specific password"), f.password = h("input", { type: "password", required: true, autocomplete: "off" })),
+      h("details", {}, h("summary", { class: "help" }, "Another CalDAV server"),
+        h("label", { class: "field" }, h("span", {}, "Server address"), f.server = h("input", { type: "url", value: r.server }))),
+      err, btn, pick);
+    body.replaceChildren(intro, form);
+    f.username.focus();
+    return;
+  }
+  const auto = h("input", { type: "checkbox", checked: r.auto, onchange: async () => { await api("PATCH", "/api/calendar", { auto: auto.checked }); toast("Saved"); } });
+  const rows = h("div", { class: "rows" }, r.events.length ? r.events.map((e) => h("div", {},
+    h("div", { class: "grow" }, h("div", {}, `${e.title}`),
+      h("div", { class: "sub" }, `${fmtWhen(e)}${e.location ? " · " + e.location : ""} · ${SRC[e.source] || e.source}`
+        + (e.status === "added" ? "" : e.status === "failed" ? ` · couldn't save: ${e.error}` : ` · ${e.status}`))),
+    e.message_id ? h("button", { class: "btn", onclick: () => { document.querySelector(".overlay")?.remove(); location.hash = `#m=${e.message_id}`; } }, "Mail") : null,
+    e.status === "added" ? h("button", { class: "btn", onclick: async () => {
+      try { await api("POST", `/api/calendar/events/${e.id}/remove`); toast("Removed from your calendar"); reload(); } catch (ex) { fail(ex); }
+    } }, "Remove") : null)) : h("p", { class: "help" }, "Nothing added yet."));
+  body.replaceChildren(intro,
+    h("p", {}, `Connected: ${r.username} → `, h("b", {}, r.calendar)),
+    h("label", { class: "check" }, auto, " Add meetings and reservations automatically (otherwise only with the calendar button on a message)"),
+    h("h4", {}, "Added from your mail"), rows,
+    h("div", { style: { display: "flex", gap: "8px", marginTop: "12px" } },
+      h("button", { class: "btn danger", onclick: async () => {
+        if (!confirm("Disconnect the calendar? Events already added stay in it.")) return;
+        await api("DELETE", "/api/calendar"); reload();
+      } }, "Disconnect")));
+}
+
 async function tabSpam(body, reload) {
   const r = await api("GET", "/api/spam");
   const st = r.status;
@@ -782,6 +876,7 @@ function connectEvents() {
   ws.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.type === "new") notify(ev);
+    if (ev.type === "calendar") toast(`${{ added: "Added to calendar", updated: "Calendar updated", cancelled: "Cancelled, removed from calendar" }[ev.action] || "Calendar"}: ${ev.title}`);
     if (ev.type === "spam") toast(`${ev.action === "rescue" ? "Rescued from junk" : "Moved to junk"}: ${ev.subject || ev.from}`);
     refreshSoon();
   };

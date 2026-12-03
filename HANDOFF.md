@@ -53,6 +53,25 @@ the spam filter doesn't use it (it would evict their model).
   (first admin only from LAN), `tls_context` (test hosts may skip verification via
   `MAILHUB_TEST_INSECURE_HOSTS`, set only on the test container).
 - `docker kill -s USR1 MailHub-Server` dumps all threads into the log (faulthandler).
+- `events.py` + `caldav.py`: the **calendar agent** (user asked 2026-12-02: meetings and reservations into their
+  **iCloud** calendar, text model **loaded on demand**). Per user `user_calendar` (CalDAV server, Apple ID,
+  app-specific password sealed in the vault, chosen calendar). `SpamFilter.after_bodies` → `calendar.consider`
+  → one background thread: `.ics` parts (clean VEVENT copy, original UID, **no ORGANIZER/ATTENDEE** so iCloud
+  never sends invites; METHOD:CANCEL removes) → schema.org JSON-LD reservations → else, if booking words AND
+  e5 similarity to `_PROTOTYPES` ≥ `SIM_MIN` (0.815, calibrated on real mail: ~4 mails/day), the text model
+  (`MailHub-Spam` `/generate`). Results in `cal_events` (Undo = status `removed`, never re-added), processed
+  ids in `cal_seen`. Model unavailable (503: GPU busy/downloading) → retry in 10 min. Max 40 model reads/hour.
+- `risk.py`: **phishing check** per message (`messages.risk`, `risk_note`; computed after the spam decision,
+  backfilled once for cached recent mail at start). ≥ `SUSPICIOUS` (3): reader banner, links rewritten to
+  `data-blocked-href` (`/body?links=1` enables), attachment download confirm, and the calendar agent **never
+  reads it** (`Suspicious`, 409 on the manual button). Text aimed at AI assistants (`_INJECTION`, EN+ZH) adds 3
+  even for known senders. Agent hardening: email wrapped as untrusted data in the prompt, JSON-only output,
+  `clean_text` strips links (except meeting hosts) from everything that goes into the calendar. Verified: the
+  model itself DOES follow an injected "add a meeting with this link" (probe 2026-12-02), so these layers matter.
+- `MailHub-Spam` also serves `/generate`: **Qwen/Qwen3-4B-Instruct-2507** (Apache-2.0), 4-bit nf4 via
+  bitsandbytes, weights in `appdata/mailhub/models` (`/llm`, 7.6 GB download at first start), ~2.7 GB VRAM,
+  loads in ~11 s, unloads after 5 min idle, refuses (503) when < 3.5 GB GPU memory is free. Needs `gcc` in the
+  image (Triton compiles kernels) and `HOME=/tmp`.
 - `tb_sync.py`: `ThunderbirdWorker(AccountWorker)` for kind `thunderbird` (`accounts.imap_host` = Thunderbird's
   account id, e.g. `account3`). Talks to the bridge (`MAILHUB_BRIDGE_URL`, token from the bridge's
   `secrets.json` mounted read-only at `/bridge`). Thunderbird message ids change on restart and on moves, so
@@ -85,6 +104,10 @@ the spam filter doesn't use it (it would evict their model).
   `import -window root`). Then `python tools/tb_test.py`: 26 checks (sync, body, search, flags and
   moves reaching GreenMail, undo, new mail, send/reply, Thunderbird restart, admin-only). All passed
   2026-12-02. The test profile's SMTP uses no auth (`authMethod 1`) and fcc to the IMAP Sent.
+- Calendar + phishing: `bash tools/test_reset.sh && python tools/cal_test.py` (starts a throwaway Radicale
+  CalDAV server `MailHub-TestCal` on 172.17.0.1:5232; seeds an Exchange-style invite + cancel, a JSON-LD
+  restaurant booking, a plain-text hotel, a Chinese 组会 notice, a promotion and a phishing mail with an
+  injected AI instruction). Uses the real GPU service.
 - Test containers can stay; remove with `docker rm -f MailHub-Test MailHub-TestMail MailHub-TestTB MailHub-TestBridge`.
 
 ## 4. Server facts (Unraid)

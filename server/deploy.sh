@@ -28,13 +28,15 @@ deploy_server() {
 }
 
 deploy_spam() {
+  mkdir -p "$APPDATA/models"
+  chown 99:100 "$APPDATA/models"
   cp "$SRC/my-MailHub-Spam.xml" "$TEMPLATES/"
   docker build -q -t local/mailhub-spam:latest "$SRC/spam" >/dev/null
   docker rm -f MailHub-Spam >/dev/null 2>&1 || true
   docker run -d --name=MailHub-Spam "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Spam --runtime=nvidia \
     -l net.unraid.docker.icon=$ICONS/mailhub-spam.png \
     -e NVIDIA_VISIBLE_DEVICES=$GPU -e NVIDIA_DRIVER_CAPABILITIES=compute,utility \
-    -p 172.17.0.1:8794:8794/tcp local/mailhub-spam:latest >/dev/null
+    -p 172.17.0.1:8794:8794/tcp -v "$APPDATA/models:/llm:rw" local/mailhub-spam:latest >/dev/null
   echo "MailHub-Spam deployed"
 }
 

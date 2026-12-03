@@ -22,6 +22,7 @@
   <DateInstalled/>
   <Requires/>
   <Config Name="Model API" Target="8794" Default="172.17.0.1:8794" Mode="tcp" Description="Docker network only" Type="Port" Display="advanced" Required="true" Mask="false">172.17.0.1:8794</Config>
+  <Config Name="Text model" Target="/llm" Default="/mnt/user/appdata/mailhub/models" Mode="rw" Description="Weights of the on-demand text model (meetings and reservations)" Type="Path" Display="advanced" Required="false" Mask="false">/mnt/user/appdata/mailhub/models</Config>
   <Config Name="NVIDIA_VISIBLE_DEVICES" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="GPU" Type="Variable" Display="advanced" Required="false" Mask="false">GPU-64dee857-c843-6d35-1141-6dd6061a477d</Config>
   <Config Name="NVIDIA_DRIVER_CAPABILITIES" Target="NVIDIA_DRIVER_CAPABILITIES" Default="compute,utility" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">compute,utility</Config>
   <TailscaleStateDir/>

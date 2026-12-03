@@ -26,6 +26,9 @@ from .imap_sync import AccountWorker
 from .providers import PRESETS, SPECIAL_ORDER
 from .security import tls_context, Throttle, Vault, check_password, hash_password, is_lan, new_token, token_hash
 from .spam import SpamFilter
+from .risk import SUSPICIOUS
+from .caldav import ICLOUD, CalDAV, CalDAVError
+from .events import CalendarAgent, Suspicious, Unavailable
 from .tb_sync import Bridge, BridgeDown, BridgeError, ThunderbirdWorker
 
 log = logging.getLogger("mailhub")
@@ -64,6 +67,7 @@ class MailHub:
         self.throttle = Throttle()
         self.workers: dict[int, AccountWorker] = {}
         self.spam = SpamFilter(self, EMBED_URL)
+        self.calendar = CalendarAgent(self, EMBED_URL)
         self.ms_flows: dict[str, dict] = {}
         self.parsed: OrderedDict[int, mime.Parsed] = OrderedDict()
         self._plock = threading.Lock()
@@ -167,7 +171,8 @@ def msg_summary(r) -> dict:
     return {"id": r["id"], "account_id": r["account_id"], "folder_id": r["folder_id"], "subject": r["subject"] or "",
             "from_name": r["from_name"] or "", "from": r["from_addr"] or "", "date": r["date"], "seen": bool(r["seen"]),
             "flagged": bool(r["flagged"]), "answered": bool(r["answered"]), "has_att": bool(r["has_att"]),
-            "snippet": r["snippet"] or "", "spam_note": r["spam_note"], "to": json.loads(r["to_json"] or "[]")}
+            "snippet": r["snippet"] or "", "spam_note": r["spam_note"], "to": json.loads(r["to_json"] or "[]"),
+            "suspicious": (r["risk"] or 0) >= SUSPICIOUS}
 
 
 # ====================================================================== middleware
@@ -657,7 +662,7 @@ async def folders(request):
 
 
 MSG_COLS = ("m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.date, m.seen, m.flagged, "
-            "m.answered, m.has_att, m.snippet, m.spam_note, m.to_json")
+            "m.answered, m.has_att, m.snippet, m.spam_note, m.to_json, m.risk")
 
 
 @routes.get("/api/messages")
@@ -741,6 +746,7 @@ async def message(request):
         "folder_name": r["folder_name"], "account_email": r["account_email"], "msgid": r["msgid"],
         "attachments": [a for a in p.attachments if not a["inline"] or not p.html],
         "list_unsubscribe": str(msg.get("List-Unsubscribe", "") or "")[:500],
+        "risk_reasons": json.loads(r["risk_note"]) if r["risk_note"] else [],
     })
     return web.json_response(out)
 
@@ -751,7 +757,7 @@ async def message_body(request):
     u = user_of(request)
     r = own_message(hub, u, int(request.match_info["id"]))
     p = await parsed_of(hub, r)
-    html = mime.display_html(p, r["id"])
+    html = mime.display_html(p, r["id"], links=(r["risk"] or 0) < SUSPICIOUS or request.query.get("links") == "1")
     resp = web.Response(text=html, content_type="text/html", charset="utf-8")
     resp.headers["Content-Security-Policy"] = mime.DISPLAY_CSP
     resp.headers["Referrer-Policy"] = "no-referrer"
@@ -992,6 +998,133 @@ async def send(request):
         return jerr(502, f"Sending failed: {e}")
     log.info("sent mail from account %s", a["id"])
     return web.json_response({"ok": True})
+
+
+# ====================================================================== calendar (meetings and reservations from mail)
+def _cal_json(r) -> dict:
+    return {k: r[k] for k in ("id", "message_id", "source", "kind", "title", "start", "end", "all_day", "location",
+                              "status", "error", "created")}
+
+
+@routes.get("/api/calendar")
+async def calendar_info(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    s = hub.calendar.settings(u["id"])
+    rows = hub.db.q("SELECT * FROM cal_events WHERE user_id=? ORDER BY created DESC LIMIT 100", (u["id"],))
+    return web.json_response({
+        "connected": bool(s and s["cal_url"]), "server": s["server"] if s else ICLOUD,
+        "username": s["username"] if s else "", "calendar": s["cal_name"] if s else None,
+        "auto": bool(s["auto"]) if s else True, "model": await asyncio.to_thread(hub.calendar.health),
+        "events": [_cal_json(r) for r in rows]})
+
+
+def _cal_client(hub: MailHub, u, b) -> CalDAV:
+    s = hub.calendar.settings(u["id"])
+    server = (b.get("server") or (s["server"] if s else ICLOUD)).strip()
+    if not server.startswith(("https://", "http://")):
+        raise web.HTTPBadRequest(text=json.dumps({"error": "the server address must start with https://"}),
+                                 content_type="application/json")
+    username = (b.get("username") or (s["username"] if s else "")).strip()
+    password = (b.get("password") or "").strip().replace(" ", "") if server == ICLOUD else (b.get("password") or "")
+    if not password and s:
+        password = hub.vault.open(s["secret_enc"])
+    if not username or not password:
+        raise web.HTTPBadRequest(text=json.dumps({"error": "Apple ID and app-specific password are required"}),
+                                 content_type="application/json")
+    return CalDAV(server, username, password)
+
+
+@routes.post("/api/calendar/calendars")
+async def calendar_list(request):
+    """Signs in to the calendar server (testing the password) and lists the calendars."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    c = _cal_client(hub, u, await request.json())
+    try:
+        cals = await asyncio.to_thread(c.calendars)
+    except CalDAVError as e:
+        return jerr(400, str(e))
+    return web.json_response({"calendars": [{"url": x["url"], "name": x["name"]} for x in cals]})
+
+
+@routes.post("/api/calendar")
+async def calendar_connect(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    c = _cal_client(hub, u, b)
+    try:
+        cals = await asyncio.to_thread(c.calendars)
+        if b.get("create_name"):
+            url = await asyncio.to_thread(c.create_calendar, str(b["create_name"])[:60])
+            name = str(b["create_name"])[:60]
+        else:
+            pick = next((x for x in cals if x["url"] == b.get("cal_url")), None)
+            if pick is None:
+                return jerr(400, "choose one of the calendars")
+            url, name = pick["url"], pick["name"]
+    except CalDAVError as e:
+        return jerr(400, str(e))
+    first = hub.calendar.settings(u["id"]) is None
+    hub.db.x("INSERT INTO user_calendar(user_id, server, username, secret_enc, cal_url, cal_name, auto, enabled_at) "
+             "VALUES(?,?,?,?,?,?,1,?) ON CONFLICT(user_id) DO UPDATE SET server=excluded.server, username=excluded.username, "
+             "secret_enc=excluded.secret_enc, cal_url=excluded.cal_url, cal_name=excluded.cal_name",
+             (u["id"], c.base, c.username, hub.vault.seal(c.password), url, name, time.time()))
+    queued = hub.calendar.first_scan(u["id"]) if first else 0
+    log.info("calendar connected for user %s (%s), %d recent messages to look at", u["id"], name, queued)
+    return web.json_response({"ok": True, "calendar": name, "scanning": queued})
+
+
+@routes.patch("/api/calendar")
+async def calendar_update(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    if "auto" in b:
+        hub.db.x("UPDATE user_calendar SET auto=? WHERE user_id=?", (int(bool(b["auto"])), u["id"]))
+    return web.json_response({"ok": True})
+
+
+@routes.delete("/api/calendar")
+async def calendar_disconnect(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    hub.db.x("DELETE FROM user_calendar WHERE user_id=?", (u["id"],))
+    return web.json_response({"ok": True})
+
+
+@routes.post("/api/calendar/events/{id}/remove")
+async def calendar_remove(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    try:
+        await asyncio.to_thread(hub.calendar.remove, u["id"], int(request.match_info["id"]))
+    except KeyError:
+        return jerr(404, "event not found")
+    except CalDAVError as e:
+        return jerr(502, str(e))
+    return web.json_response({"ok": True})
+
+
+@routes.post("/api/messages/{id}/calendar")
+async def calendar_from_message(request):
+    """'Add to calendar' on a message: reads it now (with the text model if needed)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    row = own_message(hub, u, int(request.match_info["id"]))
+    if not hub.calendar.settings(u["id"]):
+        return jerr(400, "connect a calendar first (Settings → Calendar)")
+    raw = await raw_of(hub, row)
+    try:
+        done = await asyncio.to_thread(hub.calendar.process, u["id"], row["id"], True, raw)
+    except Suspicious as e:
+        return jerr(409, str(e))
+    except Unavailable as e:
+        return jerr(503, f"The text model can't run right now ({e}). Try again in a few minutes.")
+    except CalDAVError as e:
+        return jerr(502, str(e))
+    return web.json_response({"done": done})
 
 
 # ====================================================================== spam

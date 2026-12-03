@@ -49,6 +49,14 @@ CREATE TABLE IF NOT EXISTS spam_log (
   reason TEXT, p REAL, subject TEXT, from_addr TEXT, from_folder INTEGER, to_folder INTEGER,
   ts REAL NOT NULL, undone INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS undo (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, payload TEXT NOT NULL, ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS user_calendar (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, server TEXT NOT NULL, username TEXT NOT NULL,
+  secret_enc TEXT NOT NULL, cal_url TEXT, cal_name TEXT, auto INTEGER NOT NULL DEFAULT 1, enabled_at REAL);
+CREATE TABLE IF NOT EXISTS cal_events (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, message_id INTEGER, key TEXT NOT NULL, source TEXT, kind TEXT,
+  title TEXT, start REAL, end REAL, all_day INTEGER, location TEXT, href TEXT, status TEXT NOT NULL, error TEXT,
+  created REAL, updated REAL, UNIQUE(user_id, key));
+CREATE TABLE IF NOT EXISTS cal_seen (message_id INTEGER PRIMARY KEY, ts REAL, result TEXT);
 """
 
 
@@ -63,6 +71,11 @@ class DB:
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.executescript(SCHEMA)
+            # columns added after the first release
+            have = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
+            for col, decl in (("risk", "INTEGER"), ("risk_note", "TEXT")):
+                if col not in have:
+                    self.conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {decl}")
 
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:
         with self.lock:
