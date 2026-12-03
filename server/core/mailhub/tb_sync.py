@@ -193,7 +193,9 @@ class ThunderbirdWorker(AccountWorker):
                 path = (f.get("path") or "").lstrip("/")
                 name = f.get("name") or path
                 use = set(f.get("specialUse") or [])
-                if use & SKIP_USE or name.lower() in SKIP_NAMES:
+                if name.strip().lower() in SKIP_NAMES:
+                    continue  # with everything under it (Calendar/Birthdays, Sync Issues/Conflicts)
+                if use & SKIP_USE:
                     walk(f.get("subFolders"))
                     continue
                 special = next((SPECIAL_USE[u] for u in use if u in SPECIAL_USE), None)
@@ -216,9 +218,7 @@ class ThunderbirdWorker(AccountWorker):
                              (self.account_id, role))
             for r in rows[1:]:
                 self.db.x("UPDATE folders SET special=NULL WHERE id=?", (r["id"],))
-        for row in self.db.q("SELECT id, path FROM folders WHERE account_id=?", (self.account_id,)):
-            if row["path"] not in seen:
-                self.db.x("DELETE FROM folders WHERE id=?", (row["id"],))
+        self._drop_folders(seen)
         self.app.hub.publish(self.acct["user_id"], {"type": "folders", "account_id": self.account_id})
 
     def _tb_folder(self, path: str) -> str:

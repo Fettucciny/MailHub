@@ -24,7 +24,7 @@ from imapclient.exceptions import IMAPClientAbortError, IMAPClientError, LoginEr
 from . import mime
 from .msoauth import OAuthError, xoauth2
 from .security import tls_context
-from .providers import PRESETS, SKIP_NAMES, SKIP_SPECIAL, SPECIAL_FLAGS, SPECIAL_NAMES
+from .providers import PRESETS, SKIP_SPECIAL, SPECIAL_FLAGS, SPECIAL_NAMES, skipped_path
 
 log = logging.getLogger("mailhub.sync")
 
@@ -262,7 +262,7 @@ class AccountWorker(threading.Thread):
                 special = SPECIAL_NAMES.get(leaf.lower()) if leaf.lower() != "inbox" else None
             if b"\\Noselect" in flags or b"\\NonExistent" in flags:
                 special = "noselect"
-            if leaf.lower() in SKIP_NAMES:
+            if skipped_path(name, delim.decode() if isinstance(delim, bytes) else delim):
                 continue
             seen.add(name)
             d = delim.decode() if isinstance(delim, bytes) else delim
@@ -270,10 +270,15 @@ class AccountWorker(threading.Thread):
                       "ON CONFLICT(account_id, path) DO UPDATE SET name=excluded.name, delim=excluded.delim, "
                       "special=excluded.special", (self.account_id, name, leaf, d, special))
         # when both a flagged and a name-matched folder exist, keep the special on one only (prefer flag)
-        for row in self.db.q("SELECT id, path FROM folders WHERE account_id=?", (self.account_id,)):
-            if row["path"] not in seen:
-                self.db.x("DELETE FROM folders WHERE id=?", (row["id"],))
+        self._drop_folders(seen)
         self.app.hub.publish(a["user_id"], {"type": "folders", "account_id": self.account_id})
+
+    def _drop_folders(self, keep: set) -> None:
+        """Forgets folders that are gone (or now skipped), with their messages' search entries and cache."""
+        for row in self.db.q("SELECT id, path FROM folders WHERE account_id=?", (self.account_id,)):
+            if row["path"] not in keep:
+                self._forget([r["id"] for r in self.db.q("SELECT id FROM messages WHERE folder_id=?", (row["id"],))])
+                self.db.x("DELETE FROM folders WHERE id=?", (row["id"],))
 
     # ------------------------------------------------------------------ one folder
     def sync_folder(self, f) -> None:
