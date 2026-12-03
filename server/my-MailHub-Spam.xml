@@ -15,7 +15,7 @@
   <Category>Productivity: Tools:</Category>
   <WebUI/>
   <TemplateURL/>
-  <Icon/>
+  <Icon>https://raw.githubusercontent.com/Fettucciny/MailHub/main/server/icons/mailhub-spam.png</Icon>
   <ExtraParams>--restart=unless-stopped --runtime=nvidia</ExtraParams>
   <PostArgs/>
   <CPUset/>
