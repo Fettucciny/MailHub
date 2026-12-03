@@ -97,7 +97,7 @@ MailHub server (Docker on Unraid, 192.168.50.10)
 | 2. Microsoft sign-in | **Code done**; waits for the Azure app registration (`SETUP-MICROSOFT.md`), then Illinois test |
 | 3. Spam filter | **Done**, deployed (`MailHub-Spam` on the GPU); rescue from Junk verified on test data |
 | 4. Full web GUI | **Done**: search, attachments, unread counts, live updates, settings, household admin, phone layout |
-| 5. Apps | **Written** (Tauri for Windows/macOS, Swift for iOS) + GitHub Actions workflow; **never built yet** (needs a GitHub repo) |
+| 5. Apps | **Built** on GitHub Actions (public repo github.com/Fettucciny/MailHub), all three on the first run 2026-12-02; Windows app starts and shows the server choice. Not yet installed on a Mac or iPhone |
 | 6. Cloudflare | Waits for the user (`SETUP-CLOUDFLARE.md`) |
 
 Changed from the plan above: the iOS app is a small native Swift app instead of Tauri (Tauri's iOS

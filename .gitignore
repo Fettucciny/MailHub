@@ -12,3 +12,4 @@ apps/ios/Info.plist
 apps/ios/build/
 apps/ios/Payload/
 *.ipa
+dist/
