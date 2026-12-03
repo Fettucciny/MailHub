@@ -82,6 +82,10 @@ the spam filter doesn't use it (it would evict their model).
   (docker net), 8795 (test), 3993/3465/3025 (test, docker net).
 - Cloudflare tunnel container `Unraid-Cloudflared-Tunnel` is token-managed: hostnames are added in
   the dashboard (`SETUP-CLOUDFLARE.md`). Domain jerry-joy.com.
+- Unraid starts containers at boot only from `/var/lib/docker/unraid-autostart` (the Docker tab's
+  autostart switches), not from Docker's restart policy. `MailHub-Spam` and `MailHub-Server` were
+  added on 2026-12-02 (backup of the old list: `appdata/mailhub/unraid-autostart.bak-20261202`).
+  Thunderbird, Bridge and the test containers are not on it.
 - Don't touch other containers (Nextcloud, Immich, Plex, Stash, *arr, Ollama, Tdarr…).
 
 ## 5. Provider facts
