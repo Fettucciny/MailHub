@@ -523,7 +523,11 @@ class CalendarAgent:
                 continue
             all_day = bool(e.get("all_day")) or len(str(e["start"]).strip()) == 10
             en = _parse_local(e.get("end"), tz)
-            conf = (str(e.get("confirmation") or "").strip() or None)
+            conf = str(e.get("confirmation") or "").strip()
+            # only a real booking code identifies an event (the model sometimes puts "Register Now" here,
+            # which would make unrelated events overwrite each other)
+            conf = conf if (re.fullmatch(r"[A-Za-z0-9-]{4,24}", conf) and re.search(r"\d", conf)
+                            or re.fullmatch(r"[A-Z0-9]{5,8}", conf)) else None   # airline codes: ABCDEF
             norm = re.sub(r"\W+", "", str(e["title"]).lower())[:40]
             kind = str(e.get("kind") or "other")
             found.append({"key": "llm:" + (conf or f"{norm}:{s:%Y%m%d%H%M}") + ":" + kind[:12],
