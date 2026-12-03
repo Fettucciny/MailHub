@@ -8,6 +8,7 @@ set -euo pipefail
 SRC=/mnt/user/appdata/mailhub/src
 APPDATA=/mnt/user/appdata/mailhub
 TEMPLATES=/boot/config/plugins/dockerMan/templates-user
+ICONS=https://raw.githubusercontent.com/Fettucciny/MailHub/main/server/icons
 GPU=GPU-64dee857-c843-6d35-1141-6dd6061a477d
 COMMON=(-e TZ=America/Chicago -e HOST_OS=Unraid -e HOST_HOSTNAME=Tower -l net.unraid.docker.managed=dockerman
         --net=bridge --restart=unless-stopped)
@@ -19,6 +20,7 @@ deploy_server() {
   docker build -q -t local/mailhub-server:latest "$SRC/core" >/dev/null
   docker rm -f MailHub-Server >/dev/null 2>&1 || true
   docker run -d --name=MailHub-Server "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Server \
+    -l net.unraid.docker.icon=$ICONS/mailhub.png -l net.unraid.docker.webui='http://[IP]:[PORT:8793]/' \
     -e MAILHUB_EMBED_URL=http://172.17.0.1:8794 -e MAILHUB_BRIDGE_URL=http://172.17.0.1:8790 \
     -p 8793:8080/tcp -v "$APPDATA/server:/data:rw" -v "$APPDATA/bridge:/bridge:ro" \
     local/mailhub-server:latest >/dev/null
@@ -30,6 +32,7 @@ deploy_spam() {
   docker build -q -t local/mailhub-spam:latest "$SRC/spam" >/dev/null
   docker rm -f MailHub-Spam >/dev/null 2>&1 || true
   docker run -d --name=MailHub-Spam "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Spam --runtime=nvidia \
+    -l net.unraid.docker.icon=$ICONS/mailhub-spam.png \
     -e NVIDIA_VISIBLE_DEVICES=$GPU -e NVIDIA_DRIVER_CAPABILITIES=compute,utility \
     -p 172.17.0.1:8794:8794/tcp local/mailhub-spam:latest >/dev/null
   echo "MailHub-Spam deployed"
@@ -65,6 +68,7 @@ deploy_bridge() {
   docker build -q -t local/mailhub-bridge:latest "$SRC/bridge" >/dev/null
   docker rm -f MailHub-Bridge >/dev/null 2>&1 || true
   docker run -d --name=MailHub-Bridge "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Bridge \
+    -l net.unraid.docker.icon=$ICONS/mailhub-bridge.png \
     -p 172.17.0.1:8790:8790/tcp -p 172.17.0.1:8791:8791/tcp \
     -v "$APPDATA/bridge:/data:rw" -v "$PROFILE/extensions:/xpi:rw" \
     local/mailhub-bridge:latest >/dev/null

@@ -15,7 +15,7 @@
   <Category>Productivity: Network:Other</Category>
   <WebUI>http://[IP]:[PORT:8793]/</WebUI>
   <TemplateURL/>
-  <Icon/>
+  <Icon>https://raw.githubusercontent.com/Fettucciny/MailHub/main/server/icons/mailhub.png</Icon>
   <ExtraParams>--restart=unless-stopped</ExtraParams>
   <PostArgs/>
   <CPUset/>
