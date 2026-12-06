@@ -11,19 +11,17 @@
   <Support/>
   <Project/>
   <ReadMe/>
-  <Overview>MailHub spam filter model (multilingual-e5-small) on the GPU, used by MailHub-Server. Docker network only. Built locally by MailHub's deploy script.</Overview>
+  <Overview>MailHub's embedding model (multilingual-e5-small) on the CPU, used by MailHub-Server (calendar agent, phishing check). Docker network only. Built locally by MailHub's deploy script.</Overview>
   <Category>Productivity: Tools:</Category>
   <WebUI/>
   <TemplateURL/>
   <Icon>https://raw.githubusercontent.com/Fettucciny/MailHub/main/server/icons/mailhub-spam.png</Icon>
-  <ExtraParams>--restart=unless-stopped --runtime=nvidia</ExtraParams>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
   <PostArgs/>
   <CPUset/>
   <DateInstalled/>
   <Requires/>
   <Config Name="Model API" Target="8794" Default="172.17.0.1:8794" Mode="tcp" Description="Docker network only" Type="Port" Display="advanced" Required="true" Mask="false">172.17.0.1:8794</Config>
-  <Config Name="Text model" Target="/llm" Default="/mnt/user/appdata/mailhub/models" Mode="rw" Description="Weights of the on-demand text model (meetings and reservations)" Type="Path" Display="advanced" Required="false" Mask="false">/mnt/user/appdata/mailhub/models</Config>
-  <Config Name="NVIDIA_VISIBLE_DEVICES" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="GPU" Type="Variable" Display="advanced" Required="false" Mask="false">GPU-64dee857-c843-6d35-1141-6dd6061a477d</Config>
-  <Config Name="NVIDIA_DRIVER_CAPABILITIES" Target="NVIDIA_DRIVER_CAPABILITIES" Default="compute,utility" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">compute,utility</Config>
+  <Config Name="EMBED_THREADS" Target="EMBED_THREADS" Default="2" Mode="" Description="CPU threads for the embedding model" Type="Variable" Display="advanced" Required="false" Mask="false">2</Config>
   <TailscaleStateDir/>
 </Container>

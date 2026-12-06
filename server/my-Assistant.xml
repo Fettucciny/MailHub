@@ -1,0 +1,32 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Assistant</Name>
+  <Repository>local/llama-server:b13024</Repository>
+  <Registry/>
+  <Network>bridge</Network>
+  <MyIP/>
+  <MyMAC/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/ggml-org/llama.cpp</Support>
+  <Project>https://huggingface.co/Qwen/Qwen3.5-4B</Project>
+  <ReadMe/>
+  <Overview>The household assistant model, always loaded on the GPU: llama.cpp serving Qwen3.5-4B (4-bit, thinking off, two 8192-token slots), OpenAI-compatible API at 172.17.0.1:8796 (Docker network and this server only). Used by MailHub (calendar agent, Junk review) and Home Assistant. Deployed by MailHub's deploy script (deploy.py assistant).</Overview>
+  <Category>AI: Productivity:</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--restart=unless-stopped --runtime=nvidia</ExtraParams>
+  <PostArgs>-m /models/Qwen3.5-4B-Q4_K_M.gguf --alias assistant -ngl 99 -c 16384 -np 2 -fa on -ctk q8_0 -ctv q8_0 --jinja --chat-template-kwargs '{"enable_thinking":false}' --host 0.0.0.0 --port 8080 --no-webui</PostArgs>
+  <CPUset/>
+  <DateInstalled/>
+  <Requires>Nvidia Driver plugin</Requires>
+  <Config Name="API" Target="8080" Default="172.17.0.1:8796" Mode="tcp" Description="OpenAI-compatible API; Docker network and this server only" Type="Port" Display="always" Required="true" Mask="false">172.17.0.1:8796</Config>
+  <Config Name="Models" Target="/models" Default="/mnt/cache/appdata/assistant/models" Mode="ro" Description="GGUF model files" Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/appdata/assistant/models</Config>
+  <Config Name="Kernel cache" Target="/cache" Default="/mnt/cache/appdata/assistant/cache" Mode="rw" Description="CUDA kernels compiled for this GPU (saves ~1 min at start)" Type="Path" Display="advanced" Required="false" Mask="false">/mnt/cache/appdata/assistant/cache</Config>
+  <Config Name="NVIDIA_VISIBLE_DEVICES" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="GPU" Type="Variable" Display="advanced" Required="false" Mask="false">GPU-64dee857-c843-6d35-1141-6dd6061a477d</Config>
+  <Config Name="NVIDIA_DRIVER_CAPABILITIES" Target="NVIDIA_DRIVER_CAPABILITIES" Default="compute,utility" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">compute,utility</Config>
+  <Config Name="CUDA_CACHE_PATH" Target="CUDA_CACHE_PATH" Default="/cache/nv" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">/cache/nv</Config>
+  <Config Name="CUDA_CACHE_MAXSIZE" Target="CUDA_CACHE_MAXSIZE" Default="2147483648" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">2147483648</Config>
+  <TailscaleStateDir/>
+</Container>

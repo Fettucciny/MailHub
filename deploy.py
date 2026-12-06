@@ -1,6 +1,6 @@
 """Deploy MailHub's server side to Unraid: copy server/ over SSH and run server/deploy.sh there.
 
-    python deploy.py [server] [spam] [bridge]   (default: server; uses DeskWidget's SSH key)
+    python deploy.py [server] [spam] [assistant] [bridge]   (default: server; uses DeskWidget's SSH key)
 """
 import os
 import subprocess

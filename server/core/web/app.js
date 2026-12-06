@@ -744,11 +744,11 @@ function fmtWhen(e) {
 
 async function tabCalendar(body, reload) {
   const r = await api("GET", "/api/calendar");
-  const SRC = { invite: "invitation", reservation: "reservation", read: "read by the text model" };
-  const model = r.model && r.model.model ? `Text model: ${r.model.model.split("/").pop()} (${r.model.state})` : "Text model: not reachable";
+  const SRC = { invite: "invitation", reservation: "reservation", read: "read by the assistant" };
+  const model = r.model && r.model.model ? `Assistant: ${r.model.model.split("/").pop()} (${r.model.state})` : "Assistant: not reachable";
   const intro = h("p", { class: "help" }, "MailHub adds meetings and reservations from your mail to your calendar: invitations and ",
-    "booking confirmations directly, other mails that look like bookings are read by a small text model on the home ",
-    "server's GPU (loaded only when needed). Nothing is ever sent to anyone. ", model, ".");
+    "booking confirmations directly, other mails that look like bookings are read by the household assistant model on the ",
+    "home server's GPU. Nothing is ever sent to anyone. ", model, ".");
   if (!r.connected) {
     const f = {};
     const err = h("div", { class: "error" });
@@ -814,7 +814,7 @@ async function tabSpam(body, reload) {
   const r = await api("GET", "/api/spam");
   const st = r.status;
   const mode = h("select", { onchange: async () => { await api("PATCH", "/api/me", { spam_mode: mode.value }); S.me.spam_mode = mode.value; toast("Saved"); } },
-    h("option", { value: "auto" }, "Act automatically (rescue from junk, move spam to junk)"),
+    h("option", { value: "auto" }, "Act automatically (rescue real mail from junk)"),
     h("option", { value: "off" }, "Off (only show suggestions)"));
   mode.value = r.mode;
   const rows = h("div", { class: "rows" }, r.log.map((l) => h("div", {},
@@ -824,11 +824,11 @@ async function tabSpam(body, reload) {
       try { await api("POST", "/api/spam/undo", { log_id: l.id }); toast("Undone. The filter will learn from this."); reload(); loadList(); } catch (e) { fail(e); }
     } }, "Undo"))));
   body.replaceChildren(
-    h("p", { class: "help" }, "MailHub checks every new message, including what Gmail, Outlook and QQ put in Junk, and learns from your mail and from every Spam / Not spam you click. It runs on the home server's GPU."),
+    h("p", { class: "help" }, "Gmail, Outlook and QQ decide what is spam. MailHub rescues real mail they put in Junk: at once when you know the sender (you've written to them, read their mail, or clicked Not spam), and every 15 minutes the household assistant on the home server reads the rest of your recent Junk and rescues what it's sure is real mail. Mail from a sender you marked as Spam goes to Junk."),
     h("label", { class: "field" }, h("span", {}, "Mode"), mode),
     h("div", { class: "kv" },
-      h("span", {}, "Model service"), h("span", {}, st.service === false ? "offline (sender rules still work)" : st.service ? "running" : "not used yet"),
-      h("span", {}, "Your model"), h("span", {}, st.trained ? `trained on ${st.ham} good and ${st.spam} spam mails${st.ready ? "" : " (still learning: acts on senders only)"}` : "not trained yet")),
+      h("span", {}, "Junk review"), h("span", {}, st.review ? (st.review.assistant !== "loaded" ? "assistant not reachable (sender rules still work)"
+        : st.review.last ? `last run ${new Date(st.review.last * 1000).toLocaleTimeString()}${st.review.error ? ` (${st.review.error})` : ""}` : "first run within a few minutes") : "—")),
     h("h4", {}, "Recent actions"), r.log.length ? rows : h("p", { class: "help" }, "Nothing yet."));
 }
 

@@ -24,14 +24,16 @@ Updated 2026-12-02 (second session). Read this, `PLAN.md` and `README.md` first.
 | Piece | Where | Notes |
 |---|---|---|
 | `MailHub-Server` | `server/core` → image `local/mailhub-server`, port **8793**→8080, data `/mnt/user/appdata/mailhub/server` | aiohttp + imapclient + SQLite (WAL, FTS5 trigram). Web GUI is static files in `server/core/web` |
-| `MailHub-Spam` | `server/spam` → `local/mailhub-spam` (7.5 GB, torch cu126), `172.17.0.1:8794`, `--runtime=nvidia`, GPU `GPU-64dee857-…` | `intfloat/multilingual-e5-small` fp16, ~360 MB VRAM. `POST /embed {texts}` |
+| `MailHub-Spam` | `server/spam` → `local/mailhub-spam` (1.8 GB, CPU torch), `172.17.0.1:8794`, **no GPU since 2026-12-06** | `intfloat/multilingual-e5-small` on 2 CPU threads (`EMBED_THREADS`), ~44 ms a call. `POST /embed {texts}` |
+| `Assistant` | `local/llama-server:b13024` (llama.cpp `server-cuda`, re-tagged so Unraid's auto-update can't swap it), `172.17.0.1:8796`, GPU, models `/mnt/cache/appdata/assistant/models`, CUDA kernel cache `…/assistant/cache` | The household model, **always loaded** (user's plan 2026-12-06: one resident model for MailHub, Home Assistant and future uses). **Qwen3.5-4B Q4_K_M** (Apache-2.0), 2 slots × 8192 tokens, q8 KV, thinking off, ~3.2 GB VRAM, ~85 tok/s. OpenAI API `/v1/chat/completions` (model name `assistant`). Restart ~2.4 s to first answer (kernels cached; a new image compiles them once, ~75 s). Deploy target `assistant` |
 | Thunderbird + bridge | `MailHub-Thunderbird` (**https**://…:5800, web login `mailhub`, password set by the user with `webauth-user`), `MailHub-Bridge` (API `172.17.0.1:8790`, add-on link `172.17.0.1:8791`) | **Illinois blocks MailHub's own app (admin approval), allows Thunderbird.** MailHub reads such accounts through the bridge: account kind `thunderbird` (`tb_sync.py`). Deploy targets `thunderbird` (recreates the container) and `bridge` (add-on; restarts Thunderbird when it changed: don't while the user is signing in there) |
 | Desktop apps | `apps/desktop` (Tauri 2) | Loads the server's web GUI; tray, notifications, badge; capability `remote.urls` lists the allowed server URLs |
 | iOS app | `apps/ios` (SwiftUI + WKWebView, XcodeGen) | Unsigned build in CI → Sideloadly. JS bridge `webkit.messageHandlers.mailhub`; background refresh with the session cookie as Bearer |
 | Builds | `.github/workflows/apps.yml` | Needs the repo on GitHub (not created yet: ask the user) |
 
-Ollama on the server has `OLLAMA_MAX_LOADED_MODELS=1` and serves another project's 7B models, so
-the spam filter doesn't use it (it would evict their model).
+Ollama on the server has `OLLAMA_MAX_LOADED_MODELS=1` and serves CortEX's Sakura translator (one slot since
+2026-12-06), so MailHub doesn't use it (it would evict their model). GPU budget (8 GB): Assistant 3.2 GB +
+manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 tok/s), the rest for Plex/Tdarr.
 
 ### Server code (`server/core/mailhub`)
 
@@ -43,8 +45,18 @@ the spam filter doesn't use it (it would evict their model).
   the Inbox. Polls: Inbox 2 min (fallback), Junk 3 min, others 10 min, folder list 30 min.
   Bodies of the last 30 days are cached to `/data/cache/<account>/<msg id>.eml` (search + spam).
   Moves keep the DB row id (new UID found by Message-ID), so the UI's ids are stable.
-- `spam.py`: per-user logistic regression on [embedding, sender features]; rescue/junk rules in
-  `_decide`; training hourly or after 50 new labels; `spam_log` + Undo (Undo adds a label).
+- `spam.py`: **the providers decide what is spam** (user's choice 2026-12-06). `_decide` only rescues Junk mail by
+  sender history (own address, written to, read 2+ authenticated, marked not spam) and junks a sender the user
+  marked as spam. The per-user score (logistic regression on [embedding, sender features], trained hourly or after
+  50 labels) is still computed for the calendar agent and the phishing check but moves nothing. **Junk review**
+  (`_reviewer`, 120 s after start, then every 15 min, 40 a round): the Assistant reads authenticated,
+  not-suspicious Junk from the last 14 days (`messages.llm_review` = done) and rescues `wanted` at ≥ 0.8.
+  `review_gate` skips free-mail senders and domains the user has never read mail from: in a dry run on real Junk
+  the model called a fake Robinhood alert (.ru), fake Geek Squad invoices (gmail.com) and a free ALDI meat box
+  wanted at 0.95. With the gate, 161 candidates → 3 rescues (first live run: an Instagram login code).
+  `spam_log` + Undo (Undo adds a label).
+- `llm.py`: the client for the Assistant (`MAILHUB_LLM_URL`): `chat()`, `json_answer()`, `health()`;
+  `Unavailable` (not reachable → retry later), `TooLong` (context overflow → skip that mail).
 - `mime.py`: header parsing, display HTML (scripts removed, CSP `script-src 'none'`, cid: → API,
   1-3 px pixels removed), reply/forward quotes.
 - `msoauth.py`: Microsoft device-code flow, public client (no secret), refresh tokens encrypted.
@@ -54,13 +66,15 @@ the spam filter doesn't use it (it would evict their model).
   `MAILHUB_TEST_INSECURE_HOSTS`, set only on the test container).
 - `docker kill -s USR1 MailHub-Server` dumps all threads into the log (faulthandler).
 - `events.py` + `caldav.py`: the **calendar agent** (user asked 2026-12-02: meetings and reservations into their
-  **iCloud** calendar, text model **loaded on demand**). Per user `user_calendar` (CalDAV server, Apple ID,
+  **iCloud** calendar; the text model is the Assistant since 2026-12-06). Per user `user_calendar` (CalDAV server, Apple ID,
   app-specific password sealed in the vault, chosen calendar). `SpamFilter.after_bodies` → `calendar.consider`
   → one background thread: `.ics` parts (clean VEVENT copy, original UID, **no ORGANIZER/ATTENDEE** so iCloud
   never sends invites; METHOD:CANCEL removes) → schema.org JSON-LD reservations → else, if booking words AND
   e5 similarity to `_PROTOTYPES` ≥ `SIM_MIN` (0.815, calibrated on real mail: ~4 mails/day), the text model
-  (`MailHub-Spam` `/generate`). Results in `cal_events` (Undo = status `removed`, never re-added), processed
-  ids in `cal_seen`. Model unavailable (503: GPU busy/downloading) → retry in 10 min. Max 40 model reads/hour.
+  (the Assistant via `llm.py`; body cut to 5000 chars). Results in `cal_events` (Undo = status `removed`, never
+  re-added), processed ids in `cal_seen`. Assistant unreachable → retry in 10 min. Max 120 model reads/hour.
+  Prompt rules added for Qwen3.5 (2026-12-06): a notice to the recipient's own group (组会, 例会, class, team) is
+  their event; the time zone after "Email received" is the recipient's, not the event's.
 - `risk.py`: **phishing check** per message (`messages.risk`, `risk_note`; computed after the spam decision,
   backfilled once for cached recent mail at start). ≥ `SUSPICIOUS` (3): reader banner, links rewritten to
   `data-blocked-href` (`/body?links=1` enables), attachment download confirm, and the calendar agent **never
@@ -68,10 +82,8 @@ the spam filter doesn't use it (it would evict their model).
   even for known senders. Agent hardening: email wrapped as untrusted data in the prompt, JSON-only output,
   `clean_text` strips links (except meeting hosts) from everything that goes into the calendar. Verified: the
   model itself DOES follow an injected "add a meeting with this link" (probe 2026-12-02), so these layers matter.
-- `MailHub-Spam` also serves `/generate`: **Qwen/Qwen3-4B-Instruct-2507** (Apache-2.0), 4-bit nf4 via
-  bitsandbytes, weights in `appdata/mailhub/models` (`/llm`, 7.6 GB download at first start), ~2.7 GB VRAM,
-  loads in ~11 s, unloads after 5 min idle, refuses (503) when < 3.5 GB GPU memory is free. Needs `gcc` in the
-  image (Triton compiles kernels) and `HOME=/tmp`.
+- Until 2026-12-06 `MailHub-Spam` served `/generate` (Qwen3-4B nf4, loaded on demand); replaced by the Assistant.
+  Its unload never freed the CUDA context (~0.5 GB stayed), one reason for the always-loaded design.
 - `tb_sync.py`: `ThunderbirdWorker(AccountWorker)` for kind `thunderbird` (`accounts.imap_host` = Thunderbird's
   account id, e.g. `account3`). Talks to the bridge (`MAILHUB_BRIDGE_URL`, token from the bridge's
   `secrets.json` mounted read-only at `/bridge`). Thunderbird message ids change on restart and on moves, so
@@ -124,18 +136,18 @@ the spam filter doesn't use it (it would evict their model).
 - `tower.local` = **192.168.50.10**, Unraid 7.3.1, 12 threads, 31 GB RAM, Quadro RTX 4000 8 GB.
 - SSH: `ssh -i ~/.ssh/deskwidget_unraid -o BatchMode=yes -o IdentitiesOnly=yes -o UserKnownHostsFile=~/.ssh/deskwidget_known_hosts root@192.168.50.10`
   (use the IP: the known-hosts entry is under it).
-- Deploy: `..\DeskWidget\.venv\Scripts\python.exe deploy.py [server] [spam] [bridge]` (tars `server/`
+- Deploy: `..\DeskWidget\.venv\Scripts\python.exe deploy.py [server] [spam] [assistant] [bridge]` (tars `server/`
   to `/mnt/user/appdata/mailhub/src`, runs `server/deploy.sh`; templates go to
   `/boot/config/plugins/dockerMan/templates-user/` so containers show in Unraid's Docker tab).
 - Ports in use elsewhere: 5900/6080, 8080, 8081, 8154, 8264-8267, 8765, 8989, 9999, 11000,
-  11434/11435, 7282, 7878, 6767, 3478, 46495. MailHub: 5800, 8790, 8791 (old), **8793**, 8794
-  (docker net), 8795 (test), 3993/3465/3025 (test, docker net).
+  11434/11435, 7282, 7878, 6767, 3478, 46495. MailHub: 5800, 8790, 8791 (old), **8793**, 8794,
+  8796 (Assistant; docker net), 8795 (test), 3993/3465/3025 (test, docker net).
 - Cloudflare tunnel container `Unraid-Cloudflared-Tunnel` is token-managed: hostnames are added in
   the dashboard (`SETUP-CLOUDFLARE.md`). Domain <your-domain>.
 - Unraid starts containers at boot only from `/var/lib/docker/unraid-autostart` (the Docker tab's
   autostart switches), not from Docker's restart policy. `MailHub-Spam` and `MailHub-Server` were
   added on 2026-12-02 (backup of the old list: `appdata/mailhub/unraid-autostart.bak-20261202`).
-  Order now: Spam, Thunderbird, Bridge, Server. The test containers are not on it.
+  Order now: Assistant, Spam, Thunderbird, Bridge, Server. The test containers are not on it.
 - Docker tab: the four live containers sit in a FolderView3 folder **MailHub** (`/boot/config/plugins/folder.view3/docker.json`,
   created 2026-12-02 through the plugin's `updateFolder`; backup `docker.json.bak-mailhub`). Icons:
   `server/icons/*.png` (drawn by `tools/make_docker_icons.py`), loaded from the public repo's raw URLs

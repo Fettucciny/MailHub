@@ -9,7 +9,8 @@ Gmail · Outlook.com · Hotmail · Illinois · QQ · iCloud
         │  IMAP (push via IDLE) + SMTP; Microsoft accounts sign in with Microsoft (OAuth)
         ▼
 MailHub-Server   Docker on Unraid · http://192.168.50.10:8793 · logins, sync, search, web GUI
-        │  ◄── MailHub-Spam   Docker on Unraid · spam model on the GPU (Docker network only)
+        │  ◄── MailHub-Spam   Docker on Unraid · embedding model on the CPU (Docker network only)
+        │  ◄── Assistant      Docker on Unraid · household text model on the GPU, always loaded
         ▼
 https://mail.<your-domain>   (Cloudflare tunnel)
         ▼
@@ -20,7 +21,7 @@ Browser · MailHub for Windows · MailHub for macOS · MailHub for iPhone/iPad
 
 - [x] Server: household logins, mail accounts, sync with instant push, search (incl. Chinese),
       read / flag / archive / delete / move / spam with Undo, send / reply / forward with attachments
-- [x] Spam filter on the GPU, per person, acts automatically with Undo
+- [x] Junk rescue, per person: sender rules plus the assistant model's Junk review, with Undo
 - [x] Web GUI (desktop and phone layouts)
 - [x] Apps: Windows and macOS (Tauri), iPhone/iPad (Swift); built by GitHub Actions
 - [ ] Microsoft sign-in registration (you, once: `SETUP-MICROSOFT.md`)
@@ -45,17 +46,18 @@ Mail stays on Gmail/Outlook/QQ's servers; MailHub keeps a copy for speed and sea
 
 ## The spam filter
 
-Gmail and Outlook keep putting real mail in Junk. MailHub checks every new message, **including
-what the provider put in Junk**, and:
+Gmail and Outlook decide what is spam; MailHub catches the real mail they put in Junk:
 
-- **rescues** mail from senders you've written to, sent from your own addresses, or from senders
-  you've read before, and anything its model is confident is normal mail for you;
-- **moves to Junk** clear spam from unknown senders once it has learned enough of your mail.
+- at once, mail from senders you've written to, sent from your own addresses, from senders whose mail
+  you've read before, or that you marked **Not spam**;
+- every 15 minutes, the **Junk review**: the household assistant model on the server reads the recent Junk
+  from organisations you've had mail from before and moves back what it's sure you want (a login code, a
+  receipt). Mail from free-mail addresses and unknown domains is left alone: the model can't tell a real
+  company from an impersonator.
 
-It learns from each person's own mail and from every **Spam / Not spam** click (and every Undo).
-The model (multilingual, so Chinese mail works) runs on the server's GPU in the `MailHub-Spam`
-container, using about 360 MB of its memory. Every action is listed in **Settings → Spam filter**
-with **Undo**. Set it to *Off (only show suggestions)* there if you prefer.
+A sender you mark **Spam** goes to Junk from then on. Every action is listed in **Settings → Spam filter**
+with **Undo** (and Undo is remembered for that sender). Set it to *Off (only show suggestions)* there if you
+prefer.
 
 ## Meetings and reservations into your calendar
 
@@ -68,8 +70,8 @@ MailHub make one called *From Mail*. From then on MailHub adds, for each person 
 - **reservations** (flights, hotels, restaurants, tickets, rental cars) from the booking details that
   confirmation mails carry;
 - **other mails that look like a booking or an appointment** (a plain-text hotel confirmation, a lab
-  meeting time change, 组会通知): a small text model on the server's GPU reads them. It's loaded only when
-  needed (about 2.7 GB of GPU memory, for 5 minutes after the last use) and never when the GPU is busy.
+  meeting time change, 组会通知): the household assistant model on the server's GPU (Qwen3.5-4B, always loaded)
+  reads them.
 
 Events the model reads out of a mail are added only when they're your own (your booking or appointment,
 or a meeting you're expected at): events listed in newsletters, digests and mass announcements aren't.
@@ -109,7 +111,8 @@ format, and links are stripped from what goes into the calendar (except Zoom, Te
 
 ```powershell
 ..\DeskWidget\.venv\Scripts\python.exe deploy.py            # MailHub-Server
-..\DeskWidget\.venv\Scripts\python.exe deploy.py spam       # MailHub-Spam (GPU model)
+..\DeskWidget\.venv\Scripts\python.exe deploy.py spam       # MailHub-Spam (embedding model, CPU)
+..\DeskWidget\.venv\Scripts\python.exe deploy.py assistant  # Assistant (llama.cpp + Qwen3.5-4B, GPU)
 ..\DeskWidget\.venv\Scripts\python.exe deploy.py bridge     # old Thunderbird bridge (fallback only)
 ```
 
