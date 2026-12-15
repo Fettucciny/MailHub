@@ -407,7 +407,7 @@ function renderReader(m) {
         h("div", { class: "meta" }, `${m.folder_name} · ${m.account_email}`)),
       h("div", { class: "when" }, fmtDate(m.date, true))));
   const parts = [bar, head];
-  if (m.spam_note && !m.spam_note.startsWith("suggest")) parts.push(h("div", { class: "spam-note" }, "MailHub spam filter: ", m.spam_note.replace(/^\w+: /, (s) => s.startsWith("rescue") ? "rescued from junk because " : "moved to junk because ")));
+  if (m.spam_note && !m.spam_note.startsWith("suggest")) parts.push(h("div", { class: "spam-note" }, "MailHub spam filter: ", m.spam_note.replace(/^\w+: /, (s) => s.startsWith("rescue") ? "rescued from junk because " : s.startsWith("returned") ? "" : "moved to junk because ")));
   const frame = h("iframe", { class: "mail-frame", sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
     referrerpolicy: "no-referrer", src: `/api/messages/${m.id}/body`, title: "Message" });
   if (m.suspicious) {
@@ -811,10 +811,12 @@ async function tabCalendar(body, reload) {
 }
 
 async function tabSpam(body, reload) {
-  const r = await api("GET", "/api/spam");
+  const show = tabSpam.show || "disagree";
+  const r = await api("GET", "/api/spam?show=" + show);
   const st = r.status;
-  const mode = h("select", { onchange: async () => { await api("PATCH", "/api/me", { spam_mode: mode.value }); S.me.spam_mode = mode.value; toast("Saved"); } },
+  const mode = h("select", { onchange: async () => { await api("PATCH", "/api/me", { spam_mode: mode.value }); S.me.spam_mode = mode.value; toast("Saved"); reload(); } },
     h("option", { value: "auto" }, "Act automatically (rescue real mail from junk)"),
+    h("option", { value: "trial" }, "Trial: MailHub judges every mail but moves nothing"),
     h("option", { value: "off" }, "Off (only show suggestions)"));
   mode.value = r.mode;
   const rows = h("div", { class: "rows" }, r.log.map((l) => h("div", {},
@@ -823,13 +825,56 @@ async function tabSpam(body, reload) {
     l.undone ? h("span", { class: "help" }, "Undone") : h("button", { class: "btn", onclick: async () => {
       try { await api("POST", "/api/spam/undo", { log_id: l.id }); toast("Undone. The filter will learn from this."); reload(); loadList(); } catch (e) { fail(e); }
     } }, "Undo"))));
-  body.replaceChildren(
-    h("p", { class: "help" }, "Gmail, Outlook and QQ decide what is spam. MailHub rescues real mail they put in Junk: at once when you know the sender (you've written to them, read their mail, or clicked Not spam), and every 15 minutes the household assistant on the home server reads the rest of your recent Junk and rescues what it's sure is real mail. Mail from a sender you marked as Spam goes to Junk."),
-    h("label", { class: "field" }, h("span", {}, "Mode"), mode),
+  const help = r.mode === "trial"
+    ? "Trial: Gmail and Outlook still decide where mail goes, and MailHub moves nothing. For every new mail in your Inbox or Junk, MailHub writes down where it would have put it: at once when you know the sender, otherwise after the household assistant has read it. Below are the mails where MailHub and your provider disagree. Tell MailHub who was right; after the trial week that decides whether MailHub takes over."
+    : "Gmail, Outlook and QQ decide what is spam. MailHub rescues real mail they put in Junk: at once when you know the sender (you've written to them, read their mail, or clicked Not spam), and every 15 minutes the household assistant on the home server reads the rest of your recent Junk and rescues what it's sure is real mail. Mail from a sender you marked as Spam goes to Junk. If your provider or another mail app puts a mail back, MailHub leaves it there.";
+  const parts = [h("p", { class: "help" }, help), h("label", { class: "field" }, h("span", {}, "Mode"), mode)];
+  if (r.mode === "trial" || (r.trial && r.trial.since)) parts.push(...trialSection(r.trial, show, reload));
+  if (r.mode !== "trial") parts.push(h("div", { class: "kv" },
+    h("span", {}, "Junk review"), h("span", {}, st.review ? (st.review.assistant !== "loaded" ? "assistant not reachable (sender rules still work)"
+      : st.review.last ? `last run ${new Date(st.review.last * 1000).toLocaleTimeString()}${st.review.error ? ` (${st.review.error})` : ""}` : "first run within a few minutes") : "—")));
+  parts.push(h("h4", {}, "Recent actions"), r.log.length ? rows : h("p", { class: "help" }, "Nothing yet."));
+  body.replaceChildren(...parts);
+}
+
+const PLACE = { inbox: "Inbox", junk: "Junk", none: "no opinion" };
+function trialSection(t, show, reload) {
+  const c = t.counts || {}, fb = t.feedback || {};
+  const judged = (c.agree || 0) + (c.disagree || 0) + (c.none || 0);
+  const pick = h("select", { onchange: () => { tabSpam.show = pick.value; reload(); } },
+    h("option", { value: "disagree" }, "Where MailHub and your provider disagree"),
+    h("option", { value: "unsure" }, "Where MailHub has no opinion"),
+    h("option", { value: "all" }, "Every mail in the trial"));
+  pick.value = show;
+  const say = async (v, who) => {
+    try { await api("POST", "/api/spam/trial/feedback", { account_id: v.account_id, msgid: v.msgid, who: v.feedback === who ? null : who }); reload(); } catch (e) { fail(e); }
+  };
+  const items = h("div", { class: "rows" }, t.items.map((v) => {
+    const differ = v.verdict && v.verdict !== "none" && v.verdict !== v.provider;
+    const line = v.verdict == null ? `${v.provider_name} put it in ${PLACE[v.provider]} · MailHub: waiting for the assistant`
+      : `${v.provider_name} put it in ${PLACE[v.provider]} · MailHub: ${PLACE[v.verdict]}${differ ? "" : v.verdict === "none" ? "" : " (agrees)"}`;
+    return h("div", {},
+      h("div", { class: "grow" },
+        h("div", {}, v.message_id ? h("a", { href: `#m=${v.message_id}` }, v.subject || "(no subject)") : (v.subject || "(no subject)")),
+        h("div", { class: "sub" }, `${v.from} · ${fmtDate(v.date)} · ${v.account}`),
+        h("div", { class: "sub" }, h("b", {}, line), v.reason ? ` — ${v.reason}` : "")),
+      differ ? h("div", { class: "trial-fb" },
+        h("button", { class: "btn" + (v.feedback === "mailhub" ? " primary" : ""), title: `MailHub was right: this belongs in ${PLACE[v.verdict]}`, onclick: () => say(v, "mailhub") }, "MailHub is right"),
+        h("button", { class: "btn" + (v.feedback === "provider" ? " primary" : ""), title: `${v.provider_name} was right: this belongs in ${PLACE[v.provider]}`, onclick: () => say(v, "provider") }, `${v.provider_name} is right`)) : null);
+  }));
+  const graded = (fb.mailhub || 0) + (fb.provider || 0);
+  return [
+    h("h4", {}, "Trial"),
     h("div", { class: "kv" },
-      h("span", {}, "Junk review"), h("span", {}, st.review ? (st.review.assistant !== "loaded" ? "assistant not reachable (sender rules still work)"
-        : st.review.last ? `last run ${new Date(st.review.last * 1000).toLocaleTimeString()}${st.review.error ? ` (${st.review.error})` : ""}` : "first run within a few minutes") : "—")),
-    h("h4", {}, "Recent actions"), r.log.length ? rows : h("p", { class: "help" }, "Nothing yet."));
+      h("span", {}, "Since"), h("span", {}, t.since ? new Date(t.since * 1000).toLocaleString() : "—"),
+      h("span", {}, "Mails judged"), h("span", {}, `${judged}${c.pending ? ` (${c.pending} waiting for the assistant)` : ""}${t.backfilling ? " · reading the last two weeks…" : ""}`),
+      h("span", {}, "Agrees with your provider"), h("span", {}, String(c.agree || 0)),
+      h("span", {}, "Disagrees"), h("span", {}, String(c.disagree || 0)),
+      h("span", {}, "No opinion"), h("span", {}, String(c.none || 0)),
+      h("span", {}, "Your answers"), h("span", {}, graded ? `MailHub right ${fb.mailhub || 0} · provider right ${fb.provider || 0}` : "none yet")),
+    h("label", { class: "field" }, h("span", {}, "Show"), pick),
+    t.items.length ? items : h("p", { class: "help" }, show === "disagree" ? "No disagreements yet." : "Nothing yet."),
+  ];
 }
 
 async function tabProfile(body) {

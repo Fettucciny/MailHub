@@ -292,8 +292,10 @@ async def me_update(request):
     hub: MailHub = request.app["hub"]
     u = user_of(request)
     b = await request.json()
-    if "spam_mode" in b and b["spam_mode"] in ("auto", "off"):
+    if "spam_mode" in b and b["spam_mode"] in ("auto", "trial", "off"):
         hub.db.x("UPDATE users SET spam_mode=? WHERE id=?", (b["spam_mode"], u["id"]))
+        if b["spam_mode"] == "trial":
+            hub.spam.start_trial(u["id"])
     if b.get("display"):
         hub.db.x("UPDATE users SET display=? WHERE id=?", (b["display"][:80], u["id"]))
     return web.json_response({"ok": True})
@@ -1171,8 +1173,22 @@ async def spam_info(request):
     hub: MailHub = request.app["hub"]
     u = user_of(request)
     rows = hub.db.q("SELECT * FROM spam_log WHERE user_id=? ORDER BY ts DESC LIMIT 200", (u["id"],))
+    trial = await asyncio.to_thread(hub.spam.trial_summary, u["id"], request.query.get("show", "disagree"))
     return web.json_response({"mode": u["spam_mode"], "status": hub.spam.status(u["id"]),
-                              "log": [dict(r) for r in rows]})
+                              "log": [dict(r) for r in rows], "trial": trial})
+
+
+@routes.post("/api/spam/trial/feedback")
+async def spam_trial_feedback(request):
+    """Who was right about one mail in the trial: {"account_id", "msgid", "who": "mailhub"|"provider"|null}."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    try:
+        ok = hub.spam.trial_feedback(u["id"], int(b["account_id"]), str(b["msgid"]), b.get("who"))
+    except (KeyError, ValueError) as e:
+        return jerr(400, str(e))
+    return web.json_response({"ok": True}) if ok else jerr(404, "no such verdict")
 
 
 @routes.post("/api/spam/undo")
@@ -1183,13 +1199,19 @@ async def spam_undo(request):
     row = hub.db.one("SELECT * FROM spam_log WHERE id=? AND user_id=?", (int(b["log_id"]), u["id"]))
     if row is None or row["undone"]:
         return jerr(404, "nothing to undo")
-    m = hub.db.one("SELECT account_id FROM messages WHERE id=?", (row["message_id"],))
+    m = hub.db.one("SELECT id, account_id, msgid FROM messages WHERE id=?", (row["message_id"],))
+    if row["msgid"] and (m is None or m["account_id"] != row["account_id"] or m["msgid"] != row["msgid"]):
+        # the provider moved the mail since, so it has a new row (and this row id may now be another mail)
+        m = hub.db.one("SELECT id, account_id, msgid FROM messages WHERE account_id=? AND msgid=? ORDER BY id DESC "
+                       "LIMIT 1", (row["account_id"], row["msgid"]))
     if m is None:
         return jerr(410, "that message is gone (moved or deleted since)")
-    await _move_back(hub, [(m["account_id"], row["message_id"], row["from_folder"])])
-    hub.spam.label(u["id"], [row["message_id"]], row["action"] == "rescue")
+    cur = hub.db.one("SELECT folder_id FROM messages WHERE id=?", (m["id"],))
+    if cur["folder_id"] != row["from_folder"]:
+        await _move_back(hub, [(m["account_id"], m["id"], row["from_folder"])])
+    hub.spam.label(u["id"], [m["id"]], row["action"] == "rescue")
     hub.db.x("UPDATE spam_log SET undone=1 WHERE id=?", (row["id"],))
-    hub.db.x("UPDATE messages SET spam_note=NULL WHERE id=?", (row["message_id"],))
+    hub.db.x("UPDATE messages SET spam_note=NULL WHERE id=?", (m["id"],))
     return web.json_response({"ok": True})
 
 

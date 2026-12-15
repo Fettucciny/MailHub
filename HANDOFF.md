@@ -55,6 +55,18 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
   the model called a fake Robinhood alert (.ru), fake Geek Squad invoices (gmail.com) and a free ALDI meat box
   wanted at 0.95. With the gate, 161 candidates → 3 rescues (first live run: an Instagram login code).
   `spam_log` + Undo (Undo adds a label).
+  **Loop guard (2026-12-15):** Outlook classic on the user's PC put a rescued parking receipt back in Junk every
+  few minutes and MailHub rescued it 13 times (a phone notification each). A mail a provider moves gets a new
+  `messages` row (and SQLite reuses row ids), so `spam_log` now also stores `account_id` + `msgid`; MailHub never
+  moves the same Message-ID the same way twice (`_came_back`: note `returned: …`, mail stays). Undo finds the mail
+  by Message-ID.
+  **Trial (spam_mode `trial`, user's choice 2026-12-15):** the user wants MailHub, not the providers, to decide
+  what is spam (Outlook.com/Gmail can't be switched off, so MailHub must be authoritative over its own view).
+  First a trial week: for every Inbox/Junk mail (and the last 14 days when switched on) MailHub records where *it*
+  would put it in `verdicts` (keyed by account + Message-ID; `place()` = policy: sender rules, phishing, then the
+  Assistant with `TRIAL_SYSTEM`, which isn't told the provider's folder), moves nothing, and Settings → Spam filter
+  lists disagreements with "MailHub is right / Outlook is right" buttons (`verdicts.feedback`). `facts` are stored
+  so a changed `place()` can be replayed. Next step after the trial: a mode where MailHub moves both ways.
 - `llm.py`: the client for the Assistant (`MAILHUB_LLM_URL`): `chat()`, `json_answer()`, `health()`;
   `Unavailable` (not reachable → retry later), `TooLong` (context overflow → skip that mail).
 - `mime.py`: header parsing, display HTML (scripts removed, CSP `script-src 'none'`, cid: → API,
@@ -113,6 +125,11 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
 - `python tools/api_test.py`: 37 end-to-end checks (setup, CSRF, sync, paging, display safety,
   Chinese search, flags, archive/undo, send, push latency < 10 s, spam rescue/undo, isolation).
   All passed 2026-12-02.
+- `python tools/spam_test.py` (after `api_test.py`): 19 checks of the loop guard (a rescued mail moved back to Junk
+  by "the provider" stays there), Undo by Message-ID, and the trial (verdicts, no moves, feedback). ~6 min (waits
+  on the 3-min Junk poll); reports to DeskWidget's Computation window. All passed 2026-12-15.
+- GreenMail drops a connection that idles ~60 s; a folder sync that hits the dead connection is now retried right
+  after the reconnect (`sync_folder`), before it waited a whole round and the test's Junk never synced.
 - `tools/test_seed_extra.py`: a rich HTML mail (inline image, attachment).
 - `tools/shot.sh out.png [W,H] [then]`: headless-Edge screenshot of the test GUI, signed in as alice
   through `tools/testweb/testlogin.html` (mounted only into the test container at `/static/test/`).

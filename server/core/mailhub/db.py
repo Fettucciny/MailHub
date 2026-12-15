@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS spam_log (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, message_id INTEGER, action TEXT NOT NULL,
   reason TEXT, p REAL, subject TEXT, from_addr TEXT, from_folder INTEGER, to_folder INTEGER,
   ts REAL NOT NULL, undone INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS verdicts (
+  account_id INTEGER NOT NULL, msgid TEXT NOT NULL, user_id INTEGER NOT NULL, message_id INTEGER,
+  subject TEXT, from_addr TEXT, date REAL, provider TEXT, verdict TEXT, kind TEXT, confidence REAL,
+  source TEXT, reason TEXT, facts TEXT, feedback TEXT, ts REAL, PRIMARY KEY(account_id, msgid));
+CREATE INDEX IF NOT EXISTS verdicts_user ON verdicts(user_id, date DESC);
 CREATE TABLE IF NOT EXISTS undo (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, payload TEXT NOT NULL, ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS user_calendar (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, server TEXT NOT NULL, username TEXT NOT NULL,
@@ -80,6 +85,18 @@ class DB:
             for col, decl in (("risk", "INTEGER"), ("risk_note", "TEXT"), ("llm_review", "TEXT")):
                 if col not in have:
                     self.conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {decl}")
+            # spam_log rows name the mail by Message-ID too: a mail a provider moves back gets a new row (and row
+            # ids get reused), so the row id alone can point at another mail later
+            have = {r[1] for r in self.conn.execute("PRAGMA table_info(spam_log)")}
+            if "msgid" not in have:
+                self.conn.execute("ALTER TABLE spam_log ADD COLUMN account_id INTEGER")
+                self.conn.execute("ALTER TABLE spam_log ADD COLUMN msgid TEXT")
+                # earlier entries: the row still holds that mail only if the subject matches
+                self.conn.execute(
+                    "UPDATE spam_log SET account_id=(SELECT m.account_id FROM messages m WHERE m.id=spam_log.message_id "
+                    "AND m.subject IS spam_log.subject), msgid=(SELECT m.msgid FROM messages m WHERE "
+                    "m.id=spam_log.message_id AND m.subject IS spam_log.subject)")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS spam_log_msgid ON spam_log(account_id, msgid)")
             have = {r[1] for r in self.conn.execute("PRAGMA table_info(cal_events)")}
             for col, decl in (("ics", "TEXT"), ("alert", "INTEGER")):
                 if col not in have:

@@ -285,6 +285,15 @@ class AccountWorker(threading.Thread):
         special = f["special"]
         every = INBOX_EVERY if special == "inbox" else JUNK_EVERY if special == "junk" else OTHER_EVERY
         self.due[f["id"]] = time.time() + every
+        try:
+            self._sync_folder(f)
+        except (IMAPClientAbortError, OSError):
+            # the server had closed the idle connection: sync this folder again right after reconnecting, not a
+            # whole round later (each poll found a dead connection, so a Junk folder could go unsynced for good)
+            self.due[f["id"]] = 0
+            raise
+
+    def _sync_folder(self, f) -> None:
         c = self.conn()
         self.selected = None
         try:
@@ -344,7 +353,7 @@ class AccountWorker(threading.Thread):
             self._publish_folder(f, a)
         else:
             self.db.x("UPDATE folders SET synced_at=? WHERE id=?", (time.time(), f["id"]))
-        if new_ids and special == "sent":
+        if new_ids and f["special"] == "sent":
             self._learn_sent(new_ids, a["user_id"])
 
     def _publish_folder(self, f, a) -> None:
