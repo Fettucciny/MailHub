@@ -198,5 +198,9 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
 3. **User:** add `mail.<your-domain>` → `http://192.168.50.10:8793` in Cloudflare.
 4. First real accounts: watch the log during the first Gmail sync (large mailboxes: header sync of
    every folder; bodies only for 30 days).
-5. Later: drafts (not saved yet), DeskWidget's mail card
-   reading from MailHub (`/api/messages?folder=inbox` with a Bearer token), calendar (not covered).
+5. Later: drafts (not saved yet), calendar (not covered). Done 2026-12-15: DeskWidget's Mail card reads MailHub
+   (`mailhub.mail` in its config; `/api/folders` + `/api/messages?folder=unread` with a Bearer token, Read/Archive
+   through `/api/actions` + `/api/undo`). The user wants to use only MailHub (PC: the Windows app, installed
+   2026-12-15 in `%LOCALAPPDATA%\MailHub`; iPhone: still the Outlook app until MailHub can notify, e.g. web push
+   from a Home Screen web app once `mail.<your-domain>` exists). DeskWidget still starts a hidden Outlook for the
+   calendar; its client-side junk filter is the likely cause of the 2026-12-15 re-junking.
