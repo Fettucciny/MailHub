@@ -350,6 +350,10 @@ class SpamFilter:
     # -------------------------------------------------------------- the Junk review (assistant model)
     def _reviewer(self) -> None:
         time.sleep(120)
+        # a trial switched on while the server was down (or by hand in the database) has no verdicts yet
+        for u in self.db.q("SELECT u.id FROM users u WHERE u.spam_mode='trial' AND NOT EXISTS "
+                           "(SELECT 1 FROM verdicts v WHERE v.user_id=u.id)"):
+            self.start_trial(u["id"])
         last_review = 0.0
         while True:
             try:
