@@ -8,6 +8,7 @@ invitations or replies to anyone.
 from __future__ import annotations
 
 import base64
+import time
 import uuid
 import urllib.error
 import urllib.parse
@@ -124,6 +125,28 @@ class CalDAV:
 
     def delete(self, href: str) -> None:
         self._req("DELETE", href, ok=(200, 204, 404, 410))
+
+    def events(self, cal_url: str, start: float, end: float, expand: bool = True) -> list[tuple[str, str, str]]:
+        """[(href, etag, ics)] of events overlapping [start, end) (unix times). With `expand` the server returns
+        each occurrence of a repeating event as its own VEVENT, in UTC (RFC 4791 9.6.5)."""
+        fmt = lambda t: time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(t))  # noqa: E731
+        data_el = (f'<c:calendar-data><c:expand start="{fmt(start)}" end="{fmt(end)}"/></c:calendar-data>'
+                   if expand else "<c:calendar-data/>")
+        body = (f'<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" '
+                f'xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/>{data_el}</d:prop>'
+                f'<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">'
+                f'<c:time-range start="{fmt(start)}" end="{fmt(end)}"/></c:comp-filter></c:comp-filter></c:filter>'
+                f'</c:calendar-query>').encode()
+        _, data, _ = self._req("REPORT", cal_url, body, {"Depth": "1", "Content-Type": "application/xml"})
+        out = []
+        for resp in ET.fromstring(data).findall("d:response", NS):
+            href = urllib.parse.urljoin(cal_url, resp.findtext("d:href", default="", namespaces=NS))
+            for ps in resp.findall("d:propstat", NS):
+                prop = ps.find("d:prop", NS)
+                ics = prop.findtext("c:calendar-data", default="", namespaces=NS) if prop is not None else ""
+                if ics:
+                    out.append((href, prop.findtext("d:getetag", default="", namespaces=NS), ics))
+        return out
 
 
 def _xml(s: str) -> str:

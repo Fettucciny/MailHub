@@ -192,7 +192,7 @@ function showLogin() {
 }
 
 // ------------------------------------------------------------------ main layout
-let $nav, $list, $listScroll, $reader, $shell, $title, $searchInput;
+let $nav, $list, $listScroll, $reader, $shell, $title, $searchInput, $rail, $cal;
 
 function showMain() {
   $searchInput = h("input", { type: "search", placeholder: "Search mail", value: S.search,
@@ -203,7 +203,7 @@ function showMain() {
     h("div", { class: "search" }, icon("search"), $searchInput),
     h("div", { class: "spacer desktop-only" }),
     h("button", { class: "icon-btn mobile-only", onclick: () => compose({}), title: "New message" }, icon("pen")),
-    h("button", { class: "icon-btn", title: "Settings", onclick: () => settings() }, icon("settings")));
+  );
   $nav = h("div", { class: "nav" });
   $title = h("h2", {});
   $listScroll = h("div", { class: "list-scroll", onscroll: onListScroll });
@@ -211,8 +211,16 @@ function showMain() {
     h("button", { class: "icon-btn", title: "Mark all read", onclick: markAllRead }, icon("check")),
     h("button", { class: "icon-btn", title: "Refresh", onclick: () => { loadFolders(); loadList(); } }, icon("refresh"))), $listScroll);
   $reader = h("div", { class: "reader" }, h("div", { class: "reader-empty" }, "Select a message"));
-  $shell = h("div", { class: "shell" }, top, $nav, $list, $reader);
+  const railBtn = (app, ic, label, onclick) => h("button", { class: "rail-btn", "data-app": app, title: label, onclick }, icon(ic), h("span", {}, label));
+  $rail = h("div", { class: "rail" },
+    railBtn("mail", "inbox", "Mail", () => setApp("mail")),
+    railBtn("calendar", "calendar", "Calendar", () => setApp("calendar")),
+    h("div", { class: "spacer" }),
+    railBtn("settings", "settings", "Settings", () => settings()));
+  $cal = h("div", { class: "cal" });
+  $shell = h("div", { class: "shell" }, top, $rail, $nav, $list, $reader, $cal);
   $app.replaceChildren($shell);
+  setApp(S.app === "calendar" ? "calendar" : "mail");
   loadFolders();
   loadList();
   connectEvents();
@@ -226,9 +234,10 @@ function openFromHash() {
   if (!hsh) return;
   history.replaceState(null, "", location.pathname);
   const [k, v] = hsh.split("=");
-  if (k === "m" && +v) { S.sel = new Set([+v]); openMessage(+v); }
+  if (k === "m" && +v) { setApp("mail"); S.sel = new Set([+v]); openMessage(+v); }
+  else if (k === "calendar") setApp("calendar");
   else if (k === "settings") settings(v || "accounts");
-  else if (k === "compose") compose({});
+  else if (k === "compose") (S.accounts.length ? Promise.resolve() : loadFolders()).then(() => compose({}));
 }
 window.addEventListener("hashchange", () => { if (S.me && $shell) openFromHash(); });
 
@@ -240,6 +249,7 @@ function setMobile(mode) {
 // ------------------------------------------------------------------ folders
 async function loadFolders() {
   try { S.accounts = await api("GET", "/api/folders"); } catch (e) { return fail(e); }
+  if (S.scheduled === undefined) { S.scheduled = []; loadScheduled(); }
   renderNav();
 }
 
@@ -250,7 +260,20 @@ function renderNav() {
   const items = [h("button", { class: "btn primary compose desktop-only", onclick: () => compose({}) }, "New message")];
   for (const [id, name, ic] of VIEWS) {
     items.push(navItem(ic, name, id === "inbox" ? totalUnread : 0, S.view === id, () => openView(id, name), id === "junk"));
+    if (id === "inbox" && S.accounts.length > 1) {
+      // each account's inbox, with its unread count, right under All inboxes
+      for (const a of S.accounts) {
+        const inbox = a.folders.find((f) => f.special === "inbox");
+        if (!inbox) continue;
+        const el = navItem("inbox", a.email, inbox.unread, String(S.view) === String(inbox.id), () => openView(inbox.id, `Inbox · ${a.email}`));
+        el.classList.add("nav-sub");
+        el.title = `Inbox · ${a.email}`;
+        items.push(el);
+      }
+    }
   }
+  const waiting = (S.scheduled || []).filter((x) => ["waiting", "sending", "failed"].includes(x.status)).length;
+  if (waiting) items.push(navItem("send", "Scheduled", waiting, false, () => showScheduled(), true));
   if (!S.accounts.length) {
     items.push(h("div", { class: "help", style: { padding: "12px" } }, "No mail accounts yet. ",
       h("a", { href: "#", onclick: (e) => { e.preventDefault(); settings("accounts"); } }, "Add one")));
@@ -396,6 +419,7 @@ function renderReader(m) {
     isJunk ? h("button", { class: "icon-btn", title: "Not spam", onclick: () => act("notspam") }, icon("shield"), "Not spam")
       : h("button", { class: "icon-btn", title: "Spam", onclick: () => act("spam") }, icon("junk")),
     h("button", { class: "icon-btn", title: "Move", onclick: (e) => moveMenu(e.currentTarget, m) }, icon("move")),
+    h("button", { class: "icon-btn", title: "Add an event to your calendar", onclick: () => eventDialog({ title: m.subject || "", notes: `From the mail "${m.subject || ""}" (${m.from_name || m.from || ""})` }) }, icon("calendar")),
     h("button", { class: "icon-btn", title: "Add to calendar", onclick: (e) => addToCalendar(e.currentTarget, m) }, icon("calendar")),
     h("button", { class: "icon-btn", title: "More", onclick: (e) => messageMenu(e.currentTarget, m) }, icon("more")));
   const to = (m.to || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(", ");
@@ -524,6 +548,7 @@ async function compose({ mode, msg, to }) {
   const toIn = h("input", { type: "text", value: to || (q && mode !== "forward" ? fmt(q.reply_to) : "") });
   const ccIn = h("input", { type: "text", value: q && mode === "replyall" ? fmt(q.reply_all_cc) : "" });
   const bccIn = h("input", { type: "text" });
+  [toIn, ccIn, bccIn].forEach(addressSuggest);
   const pre = { reply: "Re: ", replyall: "Re: ", forward: "Fwd: " }[mode] || "";
   const subj = q ? (new RegExp("^" + pre.trim().replace(":", "\\s*:"), "i").test(q.subject) ? q.subject : pre + q.subject) : "";
   const subjIn = h("input", { type: "text", value: subj });
@@ -556,7 +581,8 @@ async function compose({ mode, msg, to }) {
   const ccRow = h("div", { class: "crow", style: { display: showCc ? "" : "none" } }, h("span", {}, "Cc"), ccIn);
   const bccRow = h("div", { class: "crow", style: { display: "none" } }, h("span", {}, "Bcc"), bccIn);
   const cmd = (c, v) => () => { editor.focus(); document.execCommand(c, false, v); };
-  const sendBtn = h("button", { class: "btn primary", onclick: send }, "Send");
+  const sendBtn = h("button", { class: "btn primary", onclick: () => send() }, "Send");
+  const laterBtn = h("button", { class: "btn", onclick: () => sendLaterMenu() }, "Send later…");
   const overlay = h("div", { class: "overlay" }, h("div", { class: "modal" },
     h("div", { class: "modal-head" }, h("h3", {}, { reply: "Reply", replyall: "Reply all", forward: "Forward" }[mode] || "New message"),
       h("button", { class: "icon-btn", onclick: close, title: "Discard" }, icon("close"))),
@@ -575,15 +601,41 @@ async function compose({ mode, msg, to }) {
         h("button", { class: "icon-btn", onclick: () => fileIn.click(), title: "Attach" }, icon("clip"), "Attach"), fileIn),
       chips, editor, quoted),
     h("div", { class: "modal-foot" }, err, h("div", { class: "spacer" }),
-      h("button", { class: "btn", onclick: close }, "Discard"), sendBtn)));
+      h("button", { class: "btn", onclick: close }, "Discard"), laterBtn, sendBtn)));
   document.body.append(overlay);
   (toIn.value ? editor : toIn).focus();
   overlay.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); if (e.key === "Escape") close(); });
 
   function close() { overlay.remove(); }
-  async function send() {
+  // Send later: 8:00 on the first recipient's next business day in their time zone, or a time of your own
+  async function sendLaterMenu() {
+    document.querySelector(".later-menu")?.remove();
+    const rcpt = toIn.value || ccIn.value;
+    if (!rcpt.trim()) { err.textContent = "Add a recipient first"; return; }
+    let sug = null;
+    try { sug = await api("GET", `/api/send/suggest?to=${encodeURIComponent(rcpt)}&tz=${-new Date().getTimezoneOffset()}`); } catch (e) { return fail(e); }
+    const at = new Date(sug.send_at * 1000);
+    const theirs = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: offsetZone(sug.offset_min) }).format(at);
+    const mine = at.toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+    const basis = sug.basis === "theirs"
+      ? `${sug.who}'s time zone (UTC${fmtOffset(sug.offset_min)}, from their mail of ${new Date(sug.seen * 1000).toLocaleDateString()})`
+      : `your time zone (no recent mail from ${sug.who || "them"} to tell theirs)`;
+    const pick = h("input", { type: "datetime-local" });
+    const menu = h("div", { class: "later-menu" },
+      h("button", { class: "later-opt", onclick: () => { menu.remove(); send(sug.send_at); } },
+        h("b", {}, `Next business day, 8:00 AM their time`),
+        h("div", { class: "sub" }, `${theirs} there · ${mine} here`), h("div", { class: "sub" }, `Based on ${basis}`)),
+      h("div", { class: "later-pick" }, h("span", {}, "Or at"), pick,
+        h("button", { class: "btn", onclick: () => {
+          const t = pick.value ? new Date(pick.value).getTime() / 1000 : 0;
+          if (!t || t < Date.now() / 1000 + 60) { toast("Pick a time at least a minute from now", { error: true }); return; }
+          menu.remove(); send(t);
+        } }, "Schedule")));
+    laterBtn.after(menu);
+  }
+  async function send(sendAt) {
     err.textContent = "";
-    sendBtn.disabled = true; sendBtn.textContent = "Sending…";
+    sendBtn.disabled = true; laterBtn.disabled = true; sendBtn.textContent = sendAt ? "Scheduling…" : "Sending…";
     try {
       const atts = await Promise.all(files.map((f) => new Promise((res, rej) => {
         const r = new FileReader();
@@ -595,10 +647,80 @@ async function compose({ mode, msg, to }) {
         account_id: +fromSel.value, to: toIn.value, cc: ccIn.value, bcc: bccIn.value, subject: subjIn.value, html,
         reply_to_id: mode === "reply" || mode === "replyall" ? msg.id : null,
         forward_of: mode === "forward" ? msg.id : null, include_attachments: includeFwd, attachments: atts,
+        send_at: sendAt || null,
       });
-      close(); toast("Sent");
-    } catch (e) { err.textContent = e.message; sendBtn.disabled = false; sendBtn.textContent = "Send"; }
+      close();
+      if (sendAt) { toast(`Scheduled for ${new Date(sendAt * 1000).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`); loadScheduled(); }
+      else toast("Sent");
+    } catch (e) { err.textContent = e.message; sendBtn.disabled = false; laterBtn.disabled = false; sendBtn.textContent = "Send"; }
   }
+}
+
+// To/Cc/Bcc: suggestions from your own mail for the name or address being typed (after the last comma)
+function addressSuggest(input) {
+  input.setAttribute("autocomplete", "off");
+  let box = null, items = [], pick = 0, seq = 0;
+  const close = () => { box?.remove(); box = null; items = []; };
+  const token = () => { const v = input.value.slice(0, input.selectionStart ?? input.value.length); const i = v.lastIndexOf(","); return v.slice(i + 1).trim(); };
+  const choose = (p) => {
+    const caret = input.selectionStart ?? input.value.length;
+    const before = input.value.slice(0, caret), after = input.value.slice(caret);
+    const i = before.lastIndexOf(",");
+    const text = p.name ? `${p.name.replace(/[",<>]/g, "")} <${p.email}>` : p.email;
+    const head = i < 0 ? "" : before.slice(0, i + 1) + " ";
+    input.value = head + text + ", " + after.replace(/^[^,]*,?\s*/, "");
+    const at = (head + text + ", ").length; input.setSelectionRange(at, at);
+    close(); input.focus();
+  };
+  const draw = () => {
+    if (!items.length) return close();
+    if (!box) { box = h("div", { class: "addr-suggest" }); input.parentElement.append(box); }
+    box.style.left = input.offsetLeft + "px"; box.style.top = input.offsetTop + input.offsetHeight + 2 + "px"; box.style.width = input.offsetWidth + "px";
+    box.replaceChildren(...items.map((p, i) => h("div", { class: "addr-opt" + (i === pick ? " on" : ""), onmousedown: (e) => { e.preventDefault(); choose(p); } },
+      avatar(p.name, p.email, "av sm"), h("div", { class: "grow" }, h("div", {}, p.name || p.email), p.name ? h("div", { class: "sub" }, p.email) : null))));
+  };
+  input.addEventListener("input", debounce(async () => {
+    const t = token();
+    if (t.length < 2 || t.includes("<")) return close();
+    const my = ++seq;
+    try { const r = await api("GET", `/api/contacts?q=${encodeURIComponent(t)}`); if (my !== seq) return; items = r.people; pick = 0; draw(); } catch { close(); }
+  }, 150));
+  input.addEventListener("keydown", (e) => {
+    if (!box) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); pick = (pick + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length; draw(); }
+    else if (e.key === "Enter" || e.key === "Tab") { if (items[pick]) { e.preventDefault(); e.stopPropagation(); choose(items[pick]); } }
+    else if (e.key === "Escape") { e.stopPropagation(); close(); }
+  });
+  input.addEventListener("blur", () => setTimeout(close, 150));
+}
+
+const fmtOffset = (m) => `${m < 0 ? "-" : "+"}${String(Math.floor(Math.abs(m) / 60)).padStart(2, "0")}:${String(Math.abs(m) % 60).padStart(2, "0")}`;
+// Intl accepts whole-hour "Etc/GMT±h" zones (sign reversed); other offsets fall back to the browser's zone
+const offsetZone = (m) => (m % 60 === 0 && Math.abs(m) <= 14 * 60) ? (m === 0 ? "Etc/GMT" : `Etc/GMT${m > 0 ? "-" : "+"}${Math.abs(m) / 60}`) : undefined;
+
+// ------------------------------------------------------------------ send later: the list
+async function loadScheduled() {
+  try { S.scheduled = (await api("GET", "/api/scheduled")).scheduled; } catch { S.scheduled = []; }
+  renderNav();
+}
+
+async function showScheduled() {
+  const body = h("div", { class: "modal-body" });
+  const overlay = h("div", { class: "overlay", onclick: (e) => { if (e.target === overlay) overlay.remove(); } }, h("div", { class: "modal" },
+    h("div", { class: "modal-head" }, h("h3", {}, "Scheduled mail"), h("button", { class: "icon-btn", onclick: () => overlay.remove() }, icon("close"))), body));
+  const draw = async () => {
+    await loadScheduled();
+    const list = S.scheduled || [];
+    const label = { waiting: "Sends", sending: "Sending now", sent: "Sent", failed: "Failed" };
+    body.replaceChildren(list.length ? h("div", { class: "rows" }, list.map((x) => h("div", {},
+      h("div", { class: "grow" }, h("div", {}, x.subject || "(no subject)"),
+        h("div", { class: "sub" }, `To ${x.rcpt} · ${label[x.status] || x.status} ${x.status === "sent" ? new Date(x.sent * 1000).toLocaleString() : new Date(x.send_at * 1000).toLocaleString()}${x.error ? ` · ${x.error}` : ""}`)),
+      ["waiting", "failed"].includes(x.status) ? h("button", { class: "btn", onclick: () => api("POST", `/api/scheduled/${x.id}/send`).then(draw).catch(fail) }, "Send now") : null,
+      ["waiting", "failed"].includes(x.status) ? h("button", { class: "btn danger", onclick: () => api("POST", `/api/scheduled/${x.id}/cancel`).then(() => { toast("Cancelled"); draw(); }).catch(fail) }, "Cancel") : null,
+    ))) : h("p", { class: "help" }, "Nothing scheduled."));
+  };
+  document.body.append(overlay);
+  draw();
 }
 
 // ------------------------------------------------------------------ settings
@@ -846,23 +968,33 @@ function trialSection(t, show, reload) {
     h("option", { value: "unsure" }, "Where MailHub has no opinion"),
     h("option", { value: "all" }, "Every mail in the trial"));
   pick.value = show;
-  const say = async (v, who) => {
-    try { await api("POST", "/api/spam/trial/feedback", { account_id: v.account_id, msgid: v.msgid, who: v.feedback === who ? null : who }); reload(); } catch (e) { fail(e); }
+  // answers change only the row clicked and the count above (no reload: the list keeps its scroll position)
+  const answersText = () => { const g = (fb.mailhub || 0) + (fb.provider || 0); return g ? `MailHub right ${fb.mailhub || 0} · provider right ${fb.provider || 0}` : "none yet"; };
+  const answers = h("span", {}, answersText());
+  const say = async (v, who, rowEl) => {
+    const next = v.feedback === who ? null : who;
+    try { await api("POST", "/api/spam/trial/feedback", { account_id: v.account_id, msgid: v.msgid, who: next }); } catch (e) { fail(e); return; }
+    if (v.feedback) fb[v.feedback] = (fb[v.feedback] || 1) - 1;
+    if (next) fb[next] = (fb[next] || 0) + 1;
+    v.feedback = next;
+    answers.textContent = answersText();
+    rowEl.replaceWith(row(v));
   };
-  const items = h("div", { class: "rows" }, t.items.map((v) => {
+  const row = (v) => {
     const differ = v.verdict && v.verdict !== "none" && v.verdict !== v.provider;
     const line = v.verdict == null ? `${v.provider_name} put it in ${PLACE[v.provider]} · MailHub: waiting for the assistant`
       : `${v.provider_name} put it in ${PLACE[v.provider]} · MailHub: ${PLACE[v.verdict]}${differ ? "" : v.verdict === "none" ? "" : " (agrees)"}`;
-    return h("div", {},
+    const el = h("div", {},
       h("div", { class: "grow" },
         h("div", {}, v.message_id ? h("a", { href: `#m=${v.message_id}` }, v.subject || "(no subject)") : (v.subject || "(no subject)")),
         h("div", { class: "sub" }, `${v.from} · ${fmtDate(v.date)} · ${v.account}`),
         h("div", { class: "sub" }, h("b", {}, line), v.reason ? ` — ${v.reason}` : "")),
       differ ? h("div", { class: "trial-fb" },
-        h("button", { class: "btn" + (v.feedback === "mailhub" ? " primary" : ""), title: `MailHub was right: this belongs in ${PLACE[v.verdict]}`, onclick: () => say(v, "mailhub") }, "MailHub is right"),
-        h("button", { class: "btn" + (v.feedback === "provider" ? " primary" : ""), title: `${v.provider_name} was right: this belongs in ${PLACE[v.provider]}`, onclick: () => say(v, "provider") }, `${v.provider_name} is right`)) : null);
-  }));
-  const graded = (fb.mailhub || 0) + (fb.provider || 0);
+        h("button", { class: "btn" + (v.feedback === "mailhub" ? " primary" : ""), title: `MailHub was right: this belongs in ${PLACE[v.verdict]}`, onclick: () => say(v, "mailhub", el) }, "MailHub is right"),
+        h("button", { class: "btn" + (v.feedback === "provider" ? " primary" : ""), title: `${v.provider_name} was right: this belongs in ${PLACE[v.provider]}`, onclick: () => say(v, "provider", el) }, `${v.provider_name} is right`)) : null);
+    return el;
+  };
+  const items = h("div", { class: "rows" }, t.items.map(row));
   return [
     h("h4", {}, "Trial"),
     h("div", { class: "kv" },
@@ -871,7 +1003,7 @@ function trialSection(t, show, reload) {
       h("span", {}, "Agrees with your provider"), h("span", {}, String(c.agree || 0)),
       h("span", {}, "Disagrees"), h("span", {}, String(c.disagree || 0)),
       h("span", {}, "No opinion"), h("span", {}, String(c.none || 0)),
-      h("span", {}, "Your answers"), h("span", {}, graded ? `MailHub right ${fb.mailhub || 0} · provider right ${fb.provider || 0}` : "none yet")),
+      h("span", {}, "Your answers"), answers),
     h("label", { class: "field" }, h("span", {}, "Show"), pick),
     t.items.length ? items : h("p", { class: "help" }, show === "disagree" ? "No disagreements yet." : "Nothing yet."),
   ];
@@ -930,6 +1062,7 @@ function connectEvents() {
     const ev = JSON.parse(e.data);
     if (ev.type === "new") notify(ev);
     if (ev.type === "calendar") toast(`${{ added: "Added to calendar", updated: "Calendar updated", cancelled: "Cancelled, removed from calendar" }[ev.action] || "Calendar"}: ${ev.title}`);
+    if (ev.type === "scheduled") { toast(ev.status === "sent" ? `Sent as scheduled: ${ev.subject || "(no subject)"}` : `Scheduled mail failed: ${ev.subject || ""} (${ev.error})`, { error: ev.status !== "sent" }); loadScheduled(); }
     if (ev.type === "spam") toast(`${ev.action === "rescue" ? "Rescued from junk" : "Moved to junk"}: ${ev.subject || ev.from}`);
     refreshSoon();
   };
@@ -981,3 +1114,209 @@ document.addEventListener("keydown", (e) => {
 });
 
 boot();
+
+// ------------------------------------------------------------------ calendar view (left rail: Mail, Calendar, Settings)
+const CAL = { day0: null, days: 7, data: null, hidden: new Set(JSON.parse(localStorage.calHidden || "[]")) };
+const HOUR_PX = 44;
+const startOfDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const hhmm = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+
+function setApp(which) {
+  S.app = which;
+  $shell.classList.toggle("cal-mode", which === "calendar");
+  $rail.querySelectorAll(".rail-btn").forEach((b) => b.classList.toggle("active", b.dataset.app === which));
+  if (which === "calendar") {
+    if (!CAL.day0) calToday();
+    else loadCal();
+  }
+}
+
+function calToday() {
+  const narrow = window.innerWidth < 760;
+  CAL.days = narrow ? 1 : 7;
+  const t = startOfDay(new Date());
+  CAL.day0 = narrow ? t : addDays(t, -((t.getDay() + 6) % 7)); // weeks start on Monday
+  loadCal();
+}
+
+async function loadCal() {
+  const start = CAL.day0, end = addDays(CAL.day0, CAL.days);
+  drawCal(true);
+  try { CAL.data = await api("GET", `/api/calendar/view?start=${start / 1000}&end=${end / 1000}`); }
+  catch (e) { CAL.data = { calendars: [], events: [], error: e.message }; }
+  if (+start === +CAL.day0) drawCal(false);
+}
+
+function drawCal(loading) {
+  const start = CAL.day0, end = addDays(start, CAL.days);
+  const d = CAL.data || { calendars: [], events: [] };
+  const title = CAL.days === 1 ? start.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })
+    : `${start.toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${addDays(end, -1).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`;
+  const head = h("div", { class: "cal-head" },
+    h("button", { class: "btn primary", onclick: () => eventDialog({}) }, "New event"),
+    h("button", { class: "btn", onclick: calToday }, "Today"),
+    h("button", { class: "icon-btn", title: "Previous", onclick: () => { CAL.day0 = addDays(CAL.day0, -CAL.days); loadCal(); } }, icon("back")),
+    h("button", { class: "icon-btn flip", title: "Next", onclick: () => { CAL.day0 = addDays(CAL.day0, CAL.days); loadCal(); } }, icon("back")),
+    h("h2", {}, title), loading ? h("span", { class: "help" }, "Loading…") : null, h("div", { class: "spacer" }),
+    h("div", { class: "seg desktop-only" }, [[1, "Day"], [7, "Week"]].map(([n, l]) => h("button", { class: "btn" + (CAL.days === n ? " primary" : ""),
+      onclick: () => { CAL.days = n; if (n === 7) CAL.day0 = addDays(CAL.day0, -((CAL.day0.getDay() + 6) % 7)); loadCal(); } }, l))));
+  if (d.connected === false) {
+    $cal.replaceChildren(head, h("div", { class: "cal-empty" }, h("p", {}, "No calendar is connected yet."),
+      h("button", { class: "btn primary", onclick: () => settings("calendar") }, "Connect a calendar")));
+    return;
+  }
+  const legend = h("div", { class: "cal-legend" }, d.calendars.map((c) => h("label", { class: "cal-chip", title: c.error || c.name },
+    h("input", { type: "checkbox", checked: !CAL.hidden.has(c.url), onchange: (e) => {
+      e.target.checked ? CAL.hidden.delete(c.url) : CAL.hidden.add(c.url);
+      localStorage.calHidden = JSON.stringify([...CAL.hidden]); drawCal(false);
+    } }), h("span", { class: "sw", style: { background: c.color || "var(--accent)" } }), c.name, c.error ? " ⚠" : "")),
+    d.error ? h("span", { class: "error" }, d.error) : null);
+  const color = Object.fromEntries(d.calendars.map((c) => [c.url, c.color || "var(--accent)"]));
+  const evs = d.events.filter((e) => !CAL.hidden.has(e.calendar));
+  const days = [...Array(CAL.days)].map((_, i) => addDays(start, i));
+  const today = isoDate(new Date());
+  const cols = `56px repeat(${CAL.days}, minmax(0, 1fr))`;
+  const dayHead = h("div", { class: "cal-days", style: { gridTemplateColumns: cols } }, h("div", {}),
+    days.map((x) => h("div", { class: "cal-dayname" + (isoDate(x) === today ? " today" : "") },
+      x.toLocaleDateString(undefined, { weekday: "short" }), h("b", {}, x.getDate()))));
+  // all-day row
+  const allDay = h("div", { class: "cal-allday", style: { gridTemplateColumns: cols } }, h("div", { class: "help" }, "all day"),
+    days.map((x) => {
+      const iso = isoDate(x);
+      return h("div", { class: "cal-allday-cell" }, evs.filter((e) => e.all_day ? e.start_date <= iso && iso < e.end_date
+        : (e.end - e.start >= 86400 && e.start < +addDays(x, 1) / 1000 && e.end > +x / 1000)).map((e) => evChip(e, color)));
+    }));
+  // time grid
+  const grid = h("div", { class: "cal-grid", style: { gridTemplateColumns: cols } });
+  grid.append(h("div", { class: "cal-hours" }, [...Array(24)].map((_, i) => h("div", { style: { height: HOUR_PX + "px" } },
+    i ? new Date(2000, 0, 1, i).toLocaleTimeString(undefined, { hour: "numeric" }) : ""))));
+  for (const x of days) {
+    const t0 = +x / 1000, t1 = +addDays(x, 1) / 1000;
+    const col = h("div", { class: "cal-col" + (isoDate(x) === today ? " today" : ""), style: { height: 24 * HOUR_PX + "px" },
+      onclick: (ev) => {
+        if (ev.target !== col) return;
+        const hr = Math.floor(ev.offsetY / HOUR_PX * 2) / 2;
+        const s = new Date(+x + hr * 3600e3);
+        eventDialog({ start: s, end: new Date(+s + 3600e3) });
+      } });
+    const timed = evs.filter((e) => !e.all_day && e.end - e.start < 86400 && e.start < t1 && (e.end > t0 || (e.end === e.start && e.start >= t0)))
+      .sort((a, b) => a.start - b.start || b.end - a.end);
+    // side by side when they overlap: lanes within each run of overlapping events
+    let run = [], runEnd = 0;
+    const flush = () => {
+      const lanes = [];
+      for (const e of run) {
+        let i = lanes.findIndex((end) => end <= e.start);
+        if (i < 0) { i = lanes.length; lanes.push(0); }
+        lanes[i] = Math.max(e.end, e.start + 900); e._lane = i;
+      }
+      for (const e of run) e._lanes = lanes.length;
+      run = [];
+    };
+    for (const e of timed) { if (run.length && e.start >= runEnd) flush(); run.push(e); runEnd = Math.max(runEnd, e.end, e.start + 900); }
+    flush();
+    for (const e of timed) {
+      const top = Math.max(0, (e.start - t0) / 3600) * HOUR_PX;
+      const bottom = Math.min(24, (e.end - t0) / 3600) * HOUR_PX;
+      const el = evChip(e, color, true);
+      Object.assign(el.style, { top: top + "px", height: Math.max(18, bottom - top - 2) + "px",
+        left: `calc(${(e._lane / e._lanes) * 100}% + 2px)`, width: `calc(${100 / e._lanes}% - 4px)` });
+      col.append(el);
+    }
+    if (isoDate(x) === today) {
+      const now = new Date();
+      col.append(h("div", { class: "cal-now", style: { top: (now.getHours() + now.getMinutes() / 60) * HOUR_PX + "px" } }));
+    }
+    grid.append(col);
+  }
+  const scroller = h("div", { class: "cal-scroll" }, grid);
+  $cal.replaceChildren(head, legend, dayHead, allDay, scroller);
+  requestAnimationFrame(() => { scroller.scrollTop = 7 * HOUR_PX - 10; });
+}
+
+function evChip(e, color, timed = false) {
+  const t = (s) => new Date(s * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return h("div", { class: "cal-ev" + (timed ? " timed" : "") + (e.free ? " free" : ""), style: { "--c": color[e.calendar] },
+    title: `${e.title}${e.all_day ? "" : ` · ${t(e.start)}–${t(e.end)}`}${e.location ? ` · ${e.location}` : ""}`,
+    onclick: (ev) => { ev.stopPropagation(); eventDetails(e, color); } },
+    h("b", {}, e.title), timed ? h("span", {}, ` ${t(e.start)}`) : null, timed && e.location ? h("div", { class: "loc" }, e.location) : null);
+}
+
+function eventDetails(e, color) {
+  const cal = (CAL.data?.calendars || []).find((c) => c.url === e.calendar);
+  const when = e.all_day
+    ? (e.end_date > isoDate(addDays(new Date(e.start_date + "T00:00"), 1))
+      ? `${new Date(e.start_date + "T00:00").toLocaleDateString()} – ${addDays(new Date(e.end_date + "T00:00"), -1).toLocaleDateString()}, all day`
+      : `${new Date(e.start_date + "T00:00").toLocaleDateString(undefined, { dateStyle: "full" })}, all day`)
+    : `${new Date(e.start * 1000).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })} – ${new Date(e.end * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+  const overlay = h("div", { class: "overlay", onclick: (ev) => { if (ev.target === overlay) overlay.remove(); } });
+  const del = async () => {
+    if (!confirm(e.recurring ? `Delete every occurrence of "${e.title}" from ${cal?.name || "the calendar"}?` : `Delete "${e.title}" from ${cal?.name || "the calendar"}?`)) return;
+    try { await api("POST", "/api/calendar/view/delete", { href: e.href }); overlay.remove(); toast("Deleted"); loadCal(); } catch (err) { fail(err); }
+  };
+  overlay.append(h("div", { class: "modal small" },
+    h("div", { class: "modal-head" }, h("h3", {}, h("span", { class: "sw", style: { background: color[e.calendar] } }), e.title),
+      h("button", { class: "icon-btn", onclick: () => overlay.remove() }, icon("close"))),
+    h("div", { class: "modal-body" },
+      h("p", {}, when, e.recurring ? " · repeats" : ""),
+      e.location ? h("p", {}, e.location) : null,
+      e.notes ? h("p", { class: "cal-notes" }, e.notes) : null,
+      h("p", { class: "help" }, cal ? cal.name : "")),
+    h("div", { class: "modal-foot" }, h("button", { class: "btn danger", onclick: del }, e.recurring ? "Delete series" : "Delete"),
+      h("div", { class: "spacer" }), h("button", { class: "btn", onclick: () => overlay.remove() }, "Close"))));
+  document.body.append(overlay);
+}
+
+// New event: from the Calendar view, or from a mail (title from its subject, a link back to it in the notes)
+async function eventDialog({ start, end, title = "", notes = "", location = "" }) {
+  if (!CAL.data?.calendars?.length) {
+    try { CAL.data = await api("GET", `/api/calendar/view?start=${Date.now() / 1000}&end=${Date.now() / 1000 + 60}`); } catch (e) { return fail(e); }
+    if (CAL.data.connected === false) { toast("Connect a calendar first"); settings("calendar"); return; }
+  }
+  if (!start) { start = new Date(); start.setMinutes(start.getMinutes() < 30 ? 30 : 60, 0, 0); }
+  if (!end) end = new Date(+start + 3600e3);
+  const titleIn = h("input", { type: "text", value: title, placeholder: "Title" });
+  const calSel = h("select", {}, CAL.data.calendars.filter((c) => !c.error).map((c) => h("option", { value: c.url, selected: c.default }, c.name)));
+  const allDay = h("input", { type: "checkbox" });
+  const sDate = h("input", { type: "date", value: isoDate(start) }), sTime = h("input", { type: "time", value: hhmm(start), step: 300 });
+  const eDate = h("input", { type: "date", value: isoDate(end) }), eTime = h("input", { type: "time", value: hhmm(end), step: 300 });
+  const locIn = h("input", { type: "text", value: location, placeholder: "Location" });
+  const notesIn = h("textarea", { rows: 4, placeholder: "Notes" }); notesIn.value = notes;
+  const alertSel = h("select", {}, [["0", "No alert"], ["10", "10 minutes before"], ["30", "30 minutes before"], ["60", "1 hour before"], ["1440", "1 day before"]]
+    .map(([v, l]) => h("option", { value: v, selected: v === "30" }, l)));
+  const err = h("div", { class: "error" });
+  allDay.onchange = () => { sTime.style.display = eTime.style.display = allDay.checked ? "none" : ""; };
+  // moving the start keeps the length
+  let len = +end - +start;
+  const at = (d, t) => new Date(`${d.value}T${t.value || "00:00"}`);
+  sDate.onchange = sTime.onchange = () => { const s = at(sDate, sTime), e = new Date(+s + len); eDate.value = isoDate(e); eTime.value = hhmm(e); };
+  eDate.onchange = eTime.onchange = () => { len = Math.max(0, at(eDate, eTime) - at(sDate, sTime)); };
+  const saveBtn = h("button", { class: "btn primary", onclick: save }, "Save");
+  const overlay = h("div", { class: "overlay", onclick: (ev) => { if (ev.target === overlay) overlay.remove(); } }, h("div", { class: "modal small" },
+    h("div", { class: "modal-head" }, h("h3", {}, "New event"), h("button", { class: "icon-btn", onclick: () => overlay.remove() }, icon("close"))),
+    h("div", { class: "modal-body ev-form" }, titleIn,
+      h("div", { class: "crow" }, h("span", {}, "Starts"), sDate, sTime),
+      h("div", { class: "crow" }, h("span", {}, "Ends"), eDate, eTime),
+      h("label", { class: "check" }, allDay, "All day"),
+      h("div", { class: "crow" }, h("span", {}, "Calendar"), calSel),
+      locIn, notesIn,
+      h("div", { class: "crow" }, h("span", {}, "Alert"), alertSel)),
+    h("div", { class: "modal-foot" }, err, h("div", { class: "spacer" }), h("button", { class: "btn", onclick: () => overlay.remove() }, "Cancel"), saveBtn)));
+  document.body.append(overlay);
+  titleIn.focus();
+  overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") overlay.remove(); if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save(); });
+  async function save() {
+    err.textContent = "";
+    const b = { title: titleIn.value, calendar: calSel.value, all_day: allDay.checked, location: locIn.value, notes: notesIn.value, alert: alertSel.value };
+    if (allDay.checked) Object.assign(b, { start_date: sDate.value, end_date: eDate.value });
+    else Object.assign(b, { start: at(sDate, sTime) / 1000, end: at(eDate, eTime) / 1000 });
+    saveBtn.disabled = true;
+    try {
+      await api("POST", "/api/calendar/view/events", b);
+      overlay.remove(); toast(`Added to ${calSel.selectedOptions[0]?.textContent || "your calendar"}`);
+      if (S.app === "calendar") loadCal();
+    } catch (e) { err.textContent = e.message; saveBtn.disabled = false; }
+  }
+}

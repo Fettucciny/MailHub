@@ -25,9 +25,12 @@ from .db import DB
 from .imap_sync import AccountWorker
 from .providers import PRESETS, SPECIAL_ORDER
 from .security import tls_context, Throttle, Vault, check_password, hash_password, is_lan, new_token, token_hash
+from .schedule import Scheduler
 from .spam import SpamFilter
 from .risk import SUSPICIOUS
 from .caldav import ICLOUD, CalDAV, CalDAVError
+from .calview import CalendarView
+from .contacts import Contacts
 from .events import CalendarAgent, Suspicious, Unavailable
 from .tb_sync import Bridge, BridgeDown, BridgeError, ThunderbirdWorker
 
@@ -68,6 +71,9 @@ class MailHub:
         self.workers: dict[int, AccountWorker] = {}
         self.spam = SpamFilter(self, EMBED_URL)
         self.calendar = CalendarAgent(self, EMBED_URL)
+        self.scheduler = Scheduler(self)
+        self.calview = CalendarView(self)
+        self.contacts = Contacts(self.db)
         self.ms_flows: dict[str, dict] = {}
         self.parsed: OrderedDict[int, mime.Parsed] = OrderedDict()
         self._plock = threading.Lock()
@@ -991,6 +997,11 @@ async def send(request):
             data, ctype, name = p.part_bytes(att["index"])
             maintype, _, subtype = ctype.partition("/")
             msg.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=name)
+    if b.get("send_at"):
+        send_at = float(b["send_at"])
+        if send_at > time.time() + 30:
+            sid = await asyncio.to_thread(hub.scheduler.add, u["id"], a["id"], msg, reply_id, send_at)
+            return web.json_response({"ok": True, "scheduled": sid, "send_at": send_at})
     w = hub.workers.get(a["id"])
     if w is None:
         return jerr(503, "account isn't running")
@@ -1000,6 +1011,42 @@ async def send(request):
         return jerr(502, f"Sending failed: {e}")
     log.info("sent mail from account %s", a["id"])
     return web.json_response({"ok": True})
+
+
+@routes.get("/api/contacts")
+async def contacts_search(request):
+    """Address suggestions for To/Cc/Bcc from the user's own mail (?q=part of a name or address)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    return web.json_response({"people": await asyncio.to_thread(hub.contacts.search, u["id"], request.query.get("q", ""))})
+
+
+@routes.get("/api/send/suggest")
+async def send_suggest(request):
+    """When "Send later" should send: 8:00 on the first recipient's next business day, in their time zone
+    (?to=...&tz=<the browser's UTC offset in minutes>)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    q = request.query
+    return web.json_response(await asyncio.to_thread(hub.scheduler.suggest, u["id"], q.get("to", ""), int(q.get("tz", 0))))
+
+
+@routes.get("/api/scheduled")
+async def scheduled_list(request):
+    hub: MailHub = request.app["hub"]
+    return web.json_response({"scheduled": hub.scheduler.list(user_of(request)["id"])})
+
+
+@routes.post("/api/scheduled/{id}/{action}")
+async def scheduled_action(request):
+    """cancel, or send (now: a failed or waiting one)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    sid, action = int(request.match_info["id"]), request.match_info["action"]
+    fn = {"cancel": hub.scheduler.cancel, "send": hub.scheduler.retry}.get(action)
+    if fn is None:
+        return jerr(400, "unknown action")
+    return web.json_response({"ok": True}) if fn(u["id"], sid) else jerr(409, "it was already sent or cancelled")
 
 
 # ====================================================================== calendar (meetings and reservations from mail)
@@ -1044,6 +1091,70 @@ async def calendar_relevant(request):
     except CalDAVError as e:
         return jerr(502, str(e))
     return web.json_response({"ok": True, **done})
+
+
+@routes.get("/api/calendar/view")
+async def calendar_view(request):
+    """The Calendar view: events of all the user's calendars in [start, end) (unix times)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    try:
+        start, end = float(request.query["start"]), float(request.query["end"])
+    except (KeyError, ValueError):
+        return jerr(400, "start and end are required")
+    try:
+        return web.json_response(await asyncio.to_thread(hub.calview.range, u["id"], start, end))
+    except KeyError:
+        return web.json_response({"connected": False, "calendars": [], "events": []})
+    except CalDAVError as e:
+        return jerr(502, str(e))
+
+
+@routes.post("/api/calendar/view/events")
+async def calendar_view_create(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    title = str(b.get("title") or "").strip()[:300]
+    if not title:
+        return jerr(400, "give the event a title")
+    ev = {"calendar": str(b.get("calendar") or ""), "title": title, "all_day": bool(b.get("all_day")),
+          "location": str(b.get("location") or "")[:300], "notes": str(b.get("notes") or "")[:5000],
+          "alert": int(b["alert"]) if str(b.get("alert") or "").isdigit() else 0}
+    try:
+        if ev["all_day"]:
+            ev["start_date"] = str(b["start_date"])[:10]
+            ev["end_date"] = str(b.get("end_date") or b["start_date"])[:10]
+            if ev["end_date"] < ev["start_date"]:
+                return jerr(400, "the event ends before it starts")
+        else:
+            ev["start"], ev["end"] = float(b["start"]), float(b["end"])
+            if ev["end"] <= ev["start"]:
+                return jerr(400, "the event ends before it starts")
+    except (KeyError, ValueError):
+        return jerr(400, "give the event a start and an end")
+    try:
+        r = await asyncio.to_thread(hub.calview.create, u["id"], ev)
+    except KeyError as e:
+        return jerr(400, str(e).strip("'"))
+    except (CalDAVError, ValueError) as e:
+        return jerr(502, str(e))
+    log.info("calendar view: user %s added an event", u["id"])
+    return web.json_response({"ok": True, **r})
+
+
+@routes.post("/api/calendar/view/delete")
+async def calendar_view_delete(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    try:
+        await asyncio.to_thread(hub.calview.delete, u["id"], str(b.get("href") or ""))
+    except KeyError as e:
+        return jerr(400, str(e).strip("'"))
+    except CalDAVError as e:
+        return jerr(502, str(e))
+    return web.json_response({"ok": True})
 
 
 @routes.get("/api/calendar")

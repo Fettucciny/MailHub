@@ -1,0 +1,46 @@
+<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%}iframe{width:100%;height:100%;border:0}</style>
+<body><iframe id="f"></iframe><script>
+// TEST INSTANCE ONLY (mounted into MailHub-Test): signs in alice, opens the app and drives one scene for a screenshot.
+// ?scene=suggest | later | event | calendar | nextweek | trial
+const q = new URLSearchParams(location.search);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const type = (w, el, text) => { el.focus(); el.value = text; el.setSelectionRange(text.length, text.length); el.dispatchEvent(new w.Event("input", { bubbles: true })); };
+fetch("/api/login", {method: "POST", headers: {"X-MailHub": "1", "Content-Type": "application/json"},
+  body: JSON.stringify({username: "alice", password: "alice-mailhub-1"})}).then(async () => {
+  const f = document.getElementById("f");
+  f.src = "/";
+  await sleep(2500);
+  const w = f.contentWindow, d = f.contentDocument;
+  const scene = q.get("scene");
+  // app.js is a module: drive it through the page like a person would
+  const click = (sel, text) => [...d.querySelectorAll(sel)].find((b) => !text || b.textContent.trim().startsWith(text)).click();
+  if (scene === "suggest" || scene === "later") {
+    click(".nav .compose");
+    await sleep(800);
+    const to = d.querySelector(".modal .crow:nth-child(2) input");
+    type(w, to, scene === "later" ? "Jane Smithson <jane.smithson@uni.test>, " : "jan");
+    await sleep(1200);
+    if (scene === "later") { click(".modal-foot .btn", "Send later"); }
+  } else if (scene === "trial") {
+    click(".rail-btn", "Settings");
+    await sleep(800);
+    click(".tabs > *", "Spam filter");
+    await sleep(1500);
+    const body = d.querySelector(".modal-body");
+    body.scrollTop = 400;
+    await sleep(300);
+    const before = body.scrollTop;
+    [...d.querySelectorAll(".trial-fb .btn")][4].click();   // the 3rd row's "MailHub is right"
+    await sleep(1500);
+    const tag = d.createElement("div");
+    tag.textContent = `scrollTop before ${before}, after ${body.scrollTop}`;
+    Object.assign(tag.style, { position: "fixed", top: "4px", right: "8px", background: "#c00", color: "#fff", padding: "4px 8px", zIndex: 99 });
+    d.body.append(tag);
+  } else {
+    click(".rail-btn", "Calendar");
+    await sleep(2000);
+    if (scene === "nextweek") click(".cal-head .flip");
+    if (scene === "event") click(".cal-head .btn", "New event");
+  }
+});
+</script>

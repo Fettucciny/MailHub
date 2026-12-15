@@ -40,6 +40,28 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
 - `main.py`: routes, auth middleware (cookie `mh_session` or `Authorization: Bearer <same token>`;
   every non-GET needs header `X-MailHub: 1` unless Bearer = CSRF guard), households, accounts,
   lists, message view, actions + Undo, send, spam log, WebSocket `/api/events`.
+- Added 2026-12-15 (the user's list of six):
+  - `schedule.py`: Send later. `/api/send` with `send_at` stores the built mail in `scheduled`; a thread sends it
+    when due through the account's worker (Date set then; a failed send is not retried by itself, the
+    Scheduled dialog has Send now / Cancel). `GET /api/send/suggest?to=&tz=` = 8:00 on the first recipient's
+    next business day in *their* zone, taken from the Date header of the newest cached mail they sent (an
+    offset, so a DST change in between can make it an hour off); else the browser's zone.
+  - `contacts.py`: To/Cc/Bcc suggestions (`GET /api/contacts?q=`) from the user's own mail (Sent recipients
+    weigh most). Illinois' directory isn't reachable from the server: `ldap.illinois.edu` (base
+    `DC=ad,DC=uillinois,DC=edu`) didn't answer off campus, directory.illinois.edu is behind a reCAPTCHA,
+    Graph waits on admin approval (office365@illinois.edu, answers.illinois.edu/138586). Classic Outlook on
+    the PC can resolve names (GAL) and read free/busy (`Recipient.FreeBusy`): not built yet.
+  - `calview.py` + the web GUI's left rail (Mail / Calendar / Settings): week/day view of all the user's
+    CalDAV calendars (`GET /api/calendar/view?start=&end=`; iCloud ignores `expand`, so RRULE/EXDATE/
+    RECURRENCE-ID are expanded here with dateutil), new events (`POST /api/calendar/view/events`, also
+    from a mail's calendar button) and delete (`POST /api/calendar/view/delete`). URLs must be one of the
+    user's own calendars, so the CalDAV password never goes to another host.
+  - Fixed then (older bug): `AccountWorker.send` re-raised a dropped IMAP connection while saving the Sent
+    copy, and `_run_calls` reruns a call once on a fresh connection, so the SMTP send ran twice and the mail
+    went out twice (features_test caught it: a scheduled send after the connection idled). Now only the
+    Sent copy is retried. IMAP accounts only; Thunderbird accounts send through the bridge.
+  - Web: each account's inbox with its unread count under All inboxes; trial feedback buttons update the
+    row in place (no reload, no jump to the top).
 - `imap_sync.py`: one `AccountWorker` thread per account (all IMAP for that account on that thread;
   web handlers queue calls with `worker.call(fn, ...)`), plus an `Idler` thread doing IMAP IDLE on
   the Inbox. Polls: Inbox 2 min (fallback), Junk 3 min, others 10 min, folder list 30 min.
@@ -130,6 +152,11 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
   on the 3-min Junk poll); reports to DeskWidget's Computation window. All passed 2026-12-15.
 - GreenMail drops a connection that idles ~60 s; a folder sync that hits the dead connection is now retried right
   after the reconnect (`sync_folder`), before it waited a whole round and the test's Junk never synced.
+- `python tools/features_test.py` (after `api_test.py`): the 2026-12-15 features (address suggestions, Send
+  later incl. the recipient's zone and cancel, the Calendar view against a throwaway Radicale incl. a weekly
+  event with EXDATE and a moved occurrence). ~3 min; reports to DeskWidget's Computation window.  Leaves
+  `MailHub-TestCal` running for `tools/drive.sh out.png <scene>`, which screenshots a driven scene of the GUI
+  (`tools/testweb/drive.html`: suggest, later, event, calendar, nextweek, trial).
 - `tools/test_seed_extra.py`: a rich HTML mail (inline image, attachment).
 - `tools/shot.sh out.png [W,H] [then]`: headless-Edge screenshot of the test GUI, signed in as alice
   through `tools/testweb/testlogin.html` (mounted only into the test container at `/static/test/`).
@@ -146,7 +173,7 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
   CalDAV server `MailHub-TestCal` on 172.17.0.1:5232; seeds an Exchange-style invite + cancel, a JSON-LD
   restaurant booking, a plain-text hotel, a Chinese 组会 notice, a promotion and a phishing mail with an
   injected AI instruction). Uses the real GPU service.
-- Test containers can stay; remove with `docker rm -f MailHub-Test MailHub-TestMail MailHub-TestTB MailHub-TestBridge`.
+- Test containers can stay; remove with `docker rm -f MailHub-Test MailHub-TestMail MailHub-TestTB MailHub-TestBridge MailHub-TestCal`.
 
 ## 4. Server facts (Unraid)
 
@@ -171,7 +198,7 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
   (templates `<Icon>` + `net.unraid.docker.icon` labels in `deploy.sh`). Unraid caches icons in
   `/var/lib/docker/unraid/images/<name>-icon.png`: delete those to make it re-fetch.
 - Test containers are created by `tools/test_reset.sh` / `tools/test_tb.sh` and can be removed between test
-  sessions (`docker rm -f MailHub-Test MailHub-TestMail MailHub-TestTB MailHub-TestBridge`). Remove dangling
+  sessions (`docker rm -f MailHub-Test MailHub-TestMail MailHub-TestTB MailHub-TestBridge MailHub-TestCal`). Remove dangling
   images after deploys (`docker image prune -f`; each deploy leaves the old image behind).
 - Don't touch other containers (Nextcloud, Immich, Plex, Stash, *arr, Ollama, Tdarr…).
 

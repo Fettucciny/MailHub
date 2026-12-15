@@ -675,14 +675,21 @@ class AccountWorker(threading.Thread):
         if not a["saves_sent"]:
             sent = self.folder_for("sent", create_name="Sent")
             if sent:
-                try:
-                    del msg["Bcc"]
-                    self.conn().append(sent["path"], msg.as_bytes(), flags=[imapclient.SEEN])
-                    self.due[sent["id"]] = 0
-                except IMAPClientAbortError:
-                    raise  # connection lost: let the worker reconnect
-                except IMAPClientError as e:
-                    log.warning("couldn't save to Sent: %s", e)
+                del msg["Bcc"]
+                # the mail has gone out: from here nothing may raise a connection error, or the worker would run
+                # the whole send again on a fresh connection and the mail would go out twice (seen 2026-12-15)
+                for attempt in (1, 2):
+                    try:
+                        self.conn().append(sent["path"], msg.as_bytes(), flags=[imapclient.SEEN])
+                        self.due[sent["id"]] = 0
+                        break
+                    except (IMAPClientAbortError, OSError) as e:
+                        self._drop_connection()  # dropped while idle: once more on a fresh connection
+                        if attempt == 2:
+                            log.warning("couldn't save to Sent: %s", e)
+                    except Exception as e:  # noqa: BLE001 - a refused append, a failed sign-in: the mail is sent anyway
+                        log.warning("couldn't save to Sent: %s", e)
+                        break
         else:
             sent = self.folder_for("sent")
             if sent:
