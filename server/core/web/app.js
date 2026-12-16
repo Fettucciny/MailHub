@@ -5,7 +5,7 @@
 const $app = document.getElementById("app");
 const S = {
   me: null, info: null, accounts: [], view: "inbox", viewName: "All inboxes", list: [], more: false,
-  loading: false, sel: new Set(), current: null, search: "", collapsed: new Set(JSON.parse(localStorage.collapsed || "[]")),
+  loading: false, sel: new Set(), current: null, search: "", acctOpen: new Set(JSON.parse(localStorage.acctOpen || "[]")), inboxesOpen: localStorage.inboxesOpen === "1",
 };
 
 // ------------------------------------------------------------------ app shells (Windows/macOS: Tauri, iOS: native)
@@ -82,6 +82,8 @@ const ICONS = {
   close: '<path d="M6 6l12 12M18 6 6 18"/>', move: '<path d="M3 6h6l2 2h10v11H3zM10 13h6M13 10l3 3-3 3"/>',
   logout: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>', pen: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>',
+  undo: '<path d="M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3"/>',
+  scale: '<path d="M12 4v16M7 20h10M5 7h14M5 7l-3 6a3 3 0 0 0 6 0zM19 7l-3 6a3 3 0 0 0 6 0z"/>',
 };
 const icon = (name) => h("span", { html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ICONS.folder}</svg>`, style: { display: "inline-flex" } });
 
@@ -215,12 +217,16 @@ function showMain() {
   $rail = h("div", { class: "rail" },
     railBtn("mail", "inbox", "Mail", () => setApp("mail")),
     railBtn("calendar", "calendar", "Calendar", () => setApp("calendar")),
+    railBtn("screening", "shield", "Screening", () => setApp("screening")),
     h("div", { class: "spacer" }),
     railBtn("settings", "settings", "Settings", () => settings()));
   $cal = h("div", { class: "cal" });
-  $shell = h("div", { class: "shell" }, top, $rail, $nav, $list, $reader, $cal);
+  $rail.querySelector('[data-app="screening"]').append(h("span", { class: "rail-badge", style: { display: "none" } }));
+  $shell = h("div", { class: "shell" }, top, $rail, $nav, $list, $reader, $cal, buildScreening());
   $app.replaceChildren($shell);
-  setApp(S.app === "calendar" ? "calendar" : "mail");
+  setApp(["calendar", "screening"].includes(S.app) ? S.app : "mail");
+  loadScreening();
+  clearInterval(S.scrTimer); S.scrTimer = setInterval(() => { if (document.visibilityState === "visible") loadScreening(); }, 5 * 60e3);
   loadFolders();
   loadList();
   connectEvents();
@@ -236,6 +242,7 @@ function openFromHash() {
   const [k, v] = hsh.split("=");
   if (k === "m" && +v) { setApp("mail"); S.sel = new Set([+v]); openMessage(+v); }
   else if (k === "calendar") setApp("calendar");
+  else if (k === "screening") setApp("screening");
   else if (k === "settings") settings(v || "accounts");
   else if (k === "compose") (S.accounts.length ? Promise.resolve() : loadFolders()).then(() => compose({}));
 }
@@ -258,18 +265,22 @@ const VIEWS = [["inbox", "All inboxes", "inbox"], ["unread", "Unread", "unread"]
 function renderNav() {
   const totalUnread = S.accounts.flatMap((a) => a.folders).filter((f) => f.special === "inbox").reduce((n, f) => n + f.unread, 0);
   const items = [h("button", { class: "btn primary compose desktop-only", onclick: () => compose({}) }, "New message")];
+  const inboxes = S.accounts.map((a) => [a, a.folders.find((f) => f.special === "inbox")]).filter(([, f]) => f);
   for (const [id, name, ic] of VIEWS) {
-    items.push(navItem(ic, name, id === "inbox" ? totalUnread : 0, S.view === id, () => openView(id, name), id === "junk"));
-    if (id === "inbox" && S.accounts.length > 1) {
-      // each account's inbox, with its unread count, right under All inboxes
-      for (const a of S.accounts) {
-        const inbox = a.folders.find((f) => f.special === "inbox");
-        if (!inbox) continue;
-        const el = navItem("inbox", a.email, inbox.unread, String(S.view) === String(inbox.id), () => openView(inbox.id, `Inbox · ${a.email}`));
-        el.classList.add("nav-sub");
-        el.title = `Inbox · ${a.email}`;
-        items.push(el);
+    const el = navItem(ic, name, id === "inbox" ? totalUnread : 0, S.view === id, () => openView(id, name), id === "junk");
+    items.push(el);
+    if (id === "inbox" && inboxes.length > 1) {
+      // a drop-down of each account's inbox under All inboxes (as on the iPhone); open while one of them is shown
+      const open = S.inboxesOpen;
+      el.append(chevron(open, () => { S.inboxesOpen = !open; localStorage.inboxesOpen = S.inboxesOpen ? "1" : "0"; renderNav(); }));
+      const sub = h("div", { class: "nav-drop" + (open ? " open" : "") });
+      for (const [a, inbox] of inboxes) {
+        const row = navItem("inbox", a.email, inbox.unread, String(S.view) === String(inbox.id), () => openView(inbox.id, `Inbox · ${a.email}`));
+        row.classList.add("nav-sub");
+        row.title = `Inbox · ${a.email}`;
+        sub.append(row);
       }
+      items.push(sub);
     }
   }
   const waiting = (S.scheduled || []).filter((x) => ["waiting", "sending", "failed"].includes(x.status)).length;
@@ -278,13 +289,19 @@ function renderNav() {
     items.push(h("div", { class: "help", style: { padding: "12px" } }, "No mail accounts yet. ",
       h("a", { href: "#", onclick: (e) => { e.preventDefault(); settings("accounts"); } }, "Add one")));
   }
+  if (S.accounts.length) items.push(h("div", { class: "nav-section" }, "Accounts"));
   for (const a of S.accounts) {
-    const collapsed = S.collapsed.has(a.id);
-    const box = h("div", { class: "nav-acct" + (collapsed ? " collapsed" : "") },
-      h("div", { class: "nav-acct-head", title: `${a.label} · ${a.status}`, onclick: () => {
-        collapsed ? S.collapsed.delete(a.id) : S.collapsed.add(a.id);
-        localStorage.collapsed = JSON.stringify([...S.collapsed]); renderNav();
-      } }, h("span", { class: "dot status-" + a.status }), h("span", { class: "em" }, a.email)));
+    // each account's folders drop down from it (closed until opened; remembered)
+    const open = S.acctOpen.has(a.id);
+    const acctUnread = a.folders.filter((f) => f.special === "inbox").reduce((n, f) => n + f.unread, 0);
+    const toggle = () => {
+      open ? S.acctOpen.delete(a.id) : S.acctOpen.add(a.id);
+      localStorage.acctOpen = JSON.stringify([...S.acctOpen]); renderNav();
+    };
+    const box = h("div", { class: "nav-acct" + (open ? "" : " collapsed") },
+      h("div", { class: "nav-acct-head", title: `${a.label} · ${a.status}`, onclick: toggle },
+        h("span", { class: "dot status-" + a.status }), h("span", { class: "em" }, a.email),
+        !open && acctUnread ? h("span", { class: "count" }, acctUnread) : null, chevron(open)));
     if (a.error && a.status !== "ok") box.append(h("div", { class: "acct-error", onclick: () => settings("accounts") }, a.error));
     const fl = h("div", { class: "nav-folders" });
     for (const f of a.folders) {
@@ -303,6 +320,12 @@ function renderNav() {
   $nav.replaceChildren(...items);
   document.title = totalUnread ? `(${totalUnread}) MailHub` : "MailHub";
   if (totalUnread !== S.lastBadge) { S.lastBadge = totalUnread; native.badge(totalUnread); }
+}
+
+function chevron(open, onclick) {
+  const el = h("span", { class: "chev" + (open ? " open" : ""), html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>' });
+  if (onclick) { el.title = open ? "Hide" : "Show each inbox"; el.addEventListener("click", (e) => { e.stopPropagation(); onclick(); }); }
+  return el;
 }
 
 function navItem(ic, name, count, active, onclick, quiet) {
@@ -1252,6 +1275,8 @@ const hhmm = (d) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinu
 function setApp(which) {
   S.app = which;
   $shell.classList.toggle("cal-mode", which === "calendar");
+  $shell.classList.toggle("scr-mode", which === "screening");
+  if (which === "screening") { renderScreening(); loadScreening(); }
   $rail.querySelectorAll(".rail-btn").forEach((b) => b.classList.toggle("active", b.dataset.app === which));
   if (which === "calendar") {
     if (!CAL.day0) calToday();
@@ -1456,4 +1481,186 @@ async function eventDialog({ start, end, title = "", notes = "", location = "" }
       if (S.app === "calendar") loadCal();
     } catch (e) { err.textContent = e.message; saveBtn.disabled = false; }
   }
+}
+
+// ------------------------------------------------------------------ screening
+// MailHub's recent automatic decisions (/api/screening): mail the spam filter moved, events the calendar agent
+// added, spam-trial disagreements. As on the iPhone: drag a card right to keep what MailHub did, left to undo it;
+// drag all the way to do it at once, and several cards can be dragged at the same time (touch screens). With a
+// mouse, the buttons on each card do the same, and ticked cards can be done together.
+const SCR = { items: [], filter: localStorage.scrFilter || "open", sel: new Set(), loaded: false, error: "", rows: new Map() };
+let $scr, $scrList, $scrBar;
+
+function scrShown() { return SCR.filter === "open" ? SCR.items.filter((i) => i.state === "open") : SCR.items; }
+
+function setScrBadge() {
+  const n = SCR.items.filter((i) => i.state === "open").length;
+  const b = $rail?.querySelector('[data-app="screening"] .rail-badge');
+  if (b) { b.textContent = n > 99 ? "99+" : n; b.style.display = n ? "" : "none"; }
+}
+
+async function loadScreening() {
+  try {
+    const r = await api("GET", "/api/screening");
+    SCR.items = r.items; SCR.loaded = true; SCR.error = "";
+    const keys = new Set(SCR.items.map((i) => i.key));
+    SCR.sel = new Set([...SCR.sel].filter((k) => keys.has(k)));
+  } catch (e) { SCR.error = e.message; SCR.loaded = true; }
+  setScrBadge();
+  if (S.app === "screening") renderScreening();
+}
+
+function buildScreening() {
+  const seg = h("div", { class: "seg" }, [["open", "To review"], ["all", "All"]].map(([v, label]) =>
+    h("button", { class: "btn" + (SCR.filter === v ? " on" : ""), onclick: () => { SCR.filter = v; localStorage.scrFilter = v; renderScreening(); } }, label)));
+  $scrBar = h("div", { class: "scr-bulk" });
+  $scrList = h("div", { class: "scr-list" });
+  $scr = h("div", { class: "scr" },
+    h("div", { class: "cal-head" }, h("h2", {}, "Screening"), seg, h("div", { class: "spacer" }),
+      h("button", { class: "icon-btn", title: "Refresh", onclick: () => loadScreening() }, icon("refresh"))),
+    h("div", { class: "scr-scroll" }, h("div", { class: "scr-inner" }, $scrBar, $scrList,
+      h("p", { class: "help scr-foot" }, "Drag a card right to keep what MailHub did, left to undo it; drag all the way to do it at once. ",
+        "On a touch screen you can drag several at the same time. With a mouse, use the buttons, or tick cards to do them together. MailHub learns from both."))));
+  return $scr;
+}
+
+function renderScreening() {
+  if (!$scr) return;
+  $scr.querySelectorAll(".cal-head .seg .btn").forEach((b, i) => b.classList.toggle("on", ["open", "all"][i] === SCR.filter));
+  const shown = scrShown();
+  SCR.rows.clear();
+  if (!SCR.loaded) $scrList.replaceChildren(h("div", { class: "cal-empty" }, "Loading…"));
+  else if (SCR.error && !SCR.items.length) $scrList.replaceChildren(h("div", { class: "cal-empty" }, "Can't load: " + SCR.error));
+  else if (!shown.length) $scrList.replaceChildren(h("div", { class: "cal-empty" },
+    h("div", { class: "scr-done" }, icon("shield")), h("b", {}, SCR.filter === "open" ? "All reviewed" : "Nothing yet"),
+    h("div", { class: "help" }, "MailHub's spam and calendar decisions from the last two weeks show here.")));
+  else $scrList.replaceChildren(...shown.map((it) => { const r = scrRow(it); SCR.rows.set(it.key, r); return r; }));
+  renderScrBulk();
+}
+
+function renderScrBulk() {
+  const picked = SCR.items.filter((i) => SCR.sel.has(i.key) && i.state === "open");
+  $scrBar.classList.toggle("on", picked.length > 0);
+  $scrBar.replaceChildren(...(picked.length ? [
+    h("span", {}, `${picked.length} selected`), h("div", { class: "spacer" }),
+    h("button", { class: "btn keep", onclick: () => picked.forEach((i) => scrAct("keep", i)) }, icon("check"), " Keep"),
+    h("button", { class: "btn undo", onclick: () => picked.forEach((i) => scrAct("revert", i)) }, icon("undo"), " Undo what MailHub did"),
+    h("button", { class: "btn", onclick: () => { SCR.sel.clear(); renderScreening(); } }, "Clear")] : []));
+}
+
+const SCR_KIND = (it) => it.kind === "calendar" ? ["calendar", "#5b9dff"] : it.kind === "trial" ? ["scale", "#b48cf2"]
+  : it.action === "rescue" ? ["inbox", "#46a758"] : ["junk", "#ff6b5e"];
+
+function relTime(ts) {
+  const s = ts - Date.now() / 1000, a = Math.abs(s);
+  const rt = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+  if (a < 3600) return rt.format(Math.round(s / 60), "minute");
+  if (a < 86400) return rt.format(Math.round(s / 3600), "hour");
+  return rt.format(Math.round(s / 86400), "day");
+}
+
+function scrCard(it) {
+  const [ic, tint] = SCR_KIND(it);
+  const open = it.state === "open";
+  const title = h("div", { class: "scr-title" + (it.message_id ? " link" : "") }, it.title);
+  if (it.message_id) title.addEventListener("click", () => { setApp("mail"); S.sel = new Set([it.message_id]); openMessage(it.message_id); });
+  const tick = open ? h("input", { type: "checkbox", class: "scr-tick", title: "Select", checked: SCR.sel.has(it.key) || null,
+    onchange: (e) => { e.target.checked ? SCR.sel.add(it.key) : SCR.sel.delete(it.key); renderScrBulk(); } }) : h("span", { class: "scr-tick" });
+  return h("div", { class: "scr-card" + (open ? "" : " done") },
+    tick,
+    h("div", { class: "scr-ic", style: { color: tint, background: `color-mix(in srgb, ${tint} 16%, transparent)` } }, icon(ic)),
+    h("div", { class: "scr-body" },
+      h("div", { class: "scr-top" }, h("span", { class: "scr-sum", style: { color: tint } }, it.summary), h("div", { class: "spacer" }),
+        it.when ? h("span", { class: "scr-when" }, relTime(it.when)) : null),
+      title,
+      it.from ? h("div", { class: "scr-from" }, it.from) : null,
+      it.start ? h("div", { class: "scr-from" }, icon("calendar"), " ", new Date(it.start * 1000).toLocaleString(undefined, { dateStyle: "medium", ...(it.all_day ? {} : { timeStyle: "short" }) })) : null,
+      it.reason ? h("div", { class: "scr-reason" }, it.reason) : null,
+      open ? null : h("div", { class: "scr-state " + it.state }, icon(it.state === "kept" ? "check" : "undo"), it.state === "kept" ? " Kept" : " Reverted")),
+    h("div", { class: "scr-acts" }, open
+      ? [h("button", { class: "btn keep", onclick: () => scrAct("keep", it) }, icon("check"), " ", it.keep_label),
+         h("button", { class: "btn undo", onclick: () => scrAct("revert", it) }, icon("undo"), " ", it.revert_label)]
+      : it.can_reopen !== false ? [h("button", { class: "btn", onclick: () => scrAct("reopen", it) }, icon("undo"), " Undo")] : []));
+}
+
+// one card with its drag-to-act layer; every row tracks its own pointer, so several can be dragged at once
+function scrRow(it) {
+  const open = it.state === "open";
+  const left = open ? { label: it.keep_label, ic: "check", cls: "keep", run: () => scrAct("keep", it) }
+    : it.can_reopen !== false ? { label: "Undo", ic: "undo", cls: "plain", run: () => scrAct("reopen", it) } : null;
+  const right = open ? { label: it.revert_label, ic: "undo", cls: "undo", run: () => scrAct("revert", it) } : left;
+  const under = h("div", { class: "scr-under" },
+    h("div", { class: "side l " + (left?.cls || "") }, left ? [icon(left.ic), h("span", {}, left.label)] : null),
+    h("div", { class: "side r " + (right?.cls || "") }, right ? [h("span", {}, right.label), icon(right.ic)] : null));
+  const card = scrCard(it);
+  const row = h("div", { class: "scr-row" }, under, card);
+  const BTN = 110, FULL = 0.42;
+  let id = null, x0 = 0, y0 = 0, base = 0, off = 0, dragging = false, armed = false;
+  const place = (x, animate) => { off = x; card.style.transition = animate ? "transform .26s cubic-bezier(.2,.8,.2,1)" : "none"; card.style.transform = `translateX(${x}px)`;
+    under.classList.toggle("show-l", x > 0); under.classList.toggle("show-r", x < 0); };
+  const setArmed = (a) => { if (a !== armed) { armed = a; under.classList.toggle("armed", a); if (a && navigator.vibrate) navigator.vibrate(8); } };
+  card.addEventListener("pointerdown", (e) => {
+    if (id !== null || e.button > 0 || e.target.closest("button, input, a, .scr-title.link")) return;
+    id = e.pointerId; x0 = e.clientX; y0 = e.clientY; base = off; dragging = false;
+  });
+  card.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== id) return;
+    const dx = e.clientX - x0, dy = e.clientY - y0;
+    if (!dragging) {
+      if (Math.abs(dx) < 8) return;
+      if (Math.abs(dx) < Math.abs(dy) * 1.2) { id = null; return; } // a vertical move: let the page scroll
+      dragging = true; card.setPointerCapture(id); row.classList.add("dragging");
+    }
+    let x = base + dx;
+    if ((x > 0 && !left) || (x < 0 && !right)) x = x / 6; // nothing that way: rubber band
+    const w = row.clientWidth;
+    place(x, false);
+    setArmed(Math.abs(x) > w * FULL && !!(x > 0 ? left : right));
+  });
+  const end = (e) => {
+    if (e.pointerId !== id) return;
+    id = null; row.classList.remove("dragging");
+    if (!dragging) return;
+    dragging = false;
+    const act = off > 0 ? left : right;
+    if (armed && act) { setArmed(false); place(Math.sign(off) * row.clientWidth, true); setTimeout(() => act.run(), 200); return; }
+    setArmed(false);
+    place(Math.abs(off) > 60 && act ? Math.sign(off) * BTN : 0, true);
+  };
+  card.addEventListener("pointerup", end);
+  card.addEventListener("pointercancel", end);
+  // a drag that stopped half way shows the action as a button
+  under.addEventListener("click", (e) => { const side = e.target.closest(".side"); if (!side || !off) return;
+    (side.classList.contains("l") ? left : right)?.run(); });
+  card.addEventListener("click", () => { if (off && !dragging) place(0, true); });
+  return row;
+}
+
+async function scrAct(action, it) {
+  const old = it.state;
+  const next = action === "keep" ? "kept" : action === "revert" ? "reverted" : "open";
+  it.state = next; SCR.sel.delete(it.key);
+  scrUpdateRow(it);
+  setScrBadge();
+  try {
+    await api("POST", `/api/screening/${action}`, { key: it.key });
+    if (it.kind === "spam") { loadFolders(); if (S.app === "mail") loadList(); }
+  } catch (e) {
+    it.state = old; scrUpdateRow(it); setScrBadge(); fail(e);
+  }
+}
+
+// only this row changes: other rows may be mid-drag
+function scrUpdateRow(it) {
+  const row = SCR.rows.get(it.key);
+  if (!row) return;
+  if (SCR.filter === "open" && it.state !== "open") {
+    row.style.height = row.offsetHeight + "px";
+    requestAnimationFrame(() => { row.classList.add("leaving"); row.style.height = "0px"; });
+    setTimeout(() => { row.remove(); SCR.rows.delete(it.key); if (!scrShown().length) renderScreening(); }, 300);
+  } else {
+    const fresh = scrRow(it);
+    row.replaceWith(fresh); SCR.rows.set(it.key, fresh);
+  }
+  renderScrBulk();
 }
