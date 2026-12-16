@@ -23,6 +23,17 @@ jobs:
       - run: npm install
       - run: node public-url.mjs
         env: { MAILHUB_PUBLIC_URL: "${{ secrets.MAILHUB_PUBLIC_URL }}" }
+      - name: Decrypt the app icon
+        # The real icon carries a personal seal, so the repo holds it only encrypted (private/icon-1024.png.enc,
+        # AES-256, the same APP_ICON_KEY secret as the iPhone icon). Without the key the placeholder icon is kept.
+        shell: bash
+        env:
+          ICON_KEY: ${{ secrets.APP_ICON_KEY }}
+        run: |
+          if [ -n "$ICON_KEY" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:ICON_KEY -in private/icon-1024.png.enc -out ../icon-source.png
+            echo "::notice::App icon decrypted"
+          fi
       - run: npx tauri icon ../icon-source.png
       - run: npx tauri build
       - uses: actions/upload-artifact@v4
@@ -46,6 +57,17 @@ jobs:
       - run: npm install
       - run: node public-url.mjs
         env: { MAILHUB_PUBLIC_URL: "${{ secrets.MAILHUB_PUBLIC_URL }}" }
+      - name: Decrypt the app icon
+        # The real icon carries a personal seal, so the repo holds it only encrypted (private/icon-1024.png.enc,
+        # AES-256, the same APP_ICON_KEY secret as the iPhone icon). Without the key the placeholder icon is kept.
+        shell: bash
+        env:
+          ICON_KEY: ${{ secrets.APP_ICON_KEY }}
+        run: |
+          if [ -n "$ICON_KEY" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:ICON_KEY -in private/icon-1024.png.enc -out ../icon-source.png
+            echo "::notice::App icon decrypted"
+          fi
       - run: npx tauri icon ../icon-source.png
       - run: npx tauri build --target universal-apple-darwin --bundles app,dmg
       - uses: actions/upload-artifact@v4
