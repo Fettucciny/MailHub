@@ -50,7 +50,15 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
     weigh most). Illinois' directory isn't reachable from the server: `ldap.illinois.edu` (base
     `DC=ad,DC=uillinois,DC=edu`) didn't answer off campus, directory.illinois.edu is behind a reCAPTCHA,
     Graph waits on admin approval (office365@illinois.edu, answers.illinois.edu/138586). Classic Outlook on
-    the PC can resolve names (GAL) and read free/busy (`Recipient.FreeBusy`): not built yet.
+    the PC can, and does since later that day: `relay.py` (below).
+  - `relay.py`: questions for Outlook on the user's PC, answered by DeskWidget (`services/mailhub_relay.py`,
+    long-polls `GET /api/relay/next` with the user's Bearer token, posts `POST /api/relay/answer`; only that
+    user's PC gets that user's questions). `GET /api/directory?q=` (Illinois directory from Outlook's offline
+    address book, ~435k entries; under a second; cached 10 min) and `GET /api/freebusy?emails=&start=&days=`
+    (Exchange free/busy, 30-min slots from local midnight: 0 free, 1 tentative, 2 busy, 3 away, 4 elsewhere;
+    cached 5 min). No PC polling → `online: false` / 503 and the GUI says so. GUI: directory people in the
+    To/Cc/Bcc suggestions ("directory" tag), an Availability grid in a new mail (recipients + your own accounts
+    Outlook can see) and in a new event (People field: shown, not invited; click a time to move the event).
   - `calview.py` + the web GUI's left rail (Mail / Calendar / Settings): week/day view of all the user's
     CalDAV calendars (`GET /api/calendar/view?start=&end=`; iCloud ignores `expand`, so RRULE/EXDATE/
     RECURRENCE-ID are expanded here with dateutil), new events (`POST /api/calendar/view/events`, also
@@ -156,7 +164,10 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
   later incl. the recipient's zone and cancel, the Calendar view against a throwaway Radicale incl. a weekly
   event with EXDATE and a moved occurrence). ~3 min; reports to DeskWidget's Computation window.  Leaves
   `MailHub-TestCal` running for `tools/drive.sh out.png <scene>`, which screenshots a driven scene of the GUI
-  (`tools/testweb/drive.html`: suggest, later, event, calendar, nextweek, trial).
+  (`tools/testweb/drive.html`: suggest, later, event, calendar, nextweek, trial, avail, eventavail; the last two
+  and the directory part of suggest need `tools/fake_pc.py` answering as alice's PC, made-up people only).
+  The relay checks in features_test use a stand-in PC too; the real Outlook path was checked 2026-12-15 by
+  pointing DeskWidget's `Relay` at the TEST instance as alice (print counts, never directory names).
 - `tools/test_seed_extra.py`: a rich HTML mail (inline image, attachment).
 - `tools/shot.sh out.png [W,H] [then]`: headless-Edge screenshot of the test GUI, signed in as alice
   through `tools/testweb/testlogin.html` (mounted only into the test container at `/static/test/`).

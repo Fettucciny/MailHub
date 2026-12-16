@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%}iframe{width:100%;height:100%;border:0}</style>
 <body><iframe id="f"></iframe><script>
 // TEST INSTANCE ONLY (mounted into MailHub-Test): signs in alice, opens the app and drives one scene for a screenshot.
-// ?scene=suggest | later | event | calendar | nextweek | trial
+// ?scene=suggest | later | event | calendar | nextweek | trial | avail | eventavail (avail scenes: run tools/fake_pc.py)
 const q = new URLSearchParams(location.search);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const type = (w, el, text) => { el.focus(); el.value = text; el.setSelectionRange(text.length, text.length); el.dispatchEvent(new w.Event("input", { bubbles: true })); };
@@ -14,7 +14,23 @@ fetch("/api/login", {method: "POST", headers: {"X-MailHub": "1", "Content-Type":
   const scene = q.get("scene");
   // app.js is a module: drive it through the page like a person would
   const click = (sel, text) => [...d.querySelectorAll(sel)].find((b) => !text || b.textContent.trim().startsWith(text)).click();
-  if (scene === "suggest" || scene === "later") {
+  if (scene === "avail") {
+    click(".nav .compose");
+    await sleep(800);
+    type(w, d.querySelector(".modal .crow:nth-child(2) input"), "Jane Smithson <jsmith@uni.test>, Jamal Smith <jamal@uni.test>, ");
+    click(".modal .crow .icon-btn", "Availability");
+    await sleep(2500);
+  } else if (scene === "eventavail") {
+    click(".rail-btn", "Calendar");
+    await sleep(1500);
+    click(".cal-head .btn", "New event");
+    await sleep(800);
+    const ppl = [...d.querySelectorAll(".ev-form input[type=text]")].find((x) => x.placeholder.startsWith("People"));
+    d.querySelector(".ev-form input[type=text]").value = "Project meeting";
+    ppl.value = "jsmith@uni.test, jamal@uni.test";
+    ppl.dispatchEvent(new w.Event("change"));
+    await sleep(2500);
+  } else if (scene === "suggest" || scene === "later") {
     click(".nav .compose");
     await sleep(800);
     const to = d.querySelector(".modal .crow:nth-child(2) input");

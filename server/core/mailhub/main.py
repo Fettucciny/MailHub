@@ -31,6 +31,7 @@ from .risk import SUSPICIOUS
 from .caldav import ICLOUD, CalDAV, CalDAVError
 from .calview import CalendarView
 from .contacts import Contacts
+from .relay import Offline, Relay
 from .events import CalendarAgent, Suspicious, Unavailable
 from .tb_sync import Bridge, BridgeDown, BridgeError, ThunderbirdWorker
 
@@ -74,6 +75,7 @@ class MailHub:
         self.scheduler = Scheduler(self)
         self.calview = CalendarView(self)
         self.contacts = Contacts(self.db)
+        self.relay = Relay()
         self.ms_flows: dict[str, dict] = {}
         self.parsed: OrderedDict[int, mime.Parsed] = OrderedDict()
         self._plock = threading.Lock()
@@ -1019,6 +1021,65 @@ async def contacts_search(request):
     hub: MailHub = request.app["hub"]
     u = user_of(request)
     return web.json_response({"people": await asyncio.to_thread(hub.contacts.search, u["id"], request.query.get("q", ""))})
+
+
+# ---------------------------------------------------------------------- Outlook on the user's PC, relayed (relay.py)
+@routes.get("/api/relay/next")
+async def relay_next(request):
+    """DeskWidget's long poll: questions for Outlook on this user's PC (?wait=seconds, at most 25)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    wait = min(25.0, max(0.0, float(request.query.get("wait", 25))))
+    return web.json_response({"jobs": await hub.relay.next(u["id"], wait)})
+
+
+@routes.post("/api/relay/answer")
+async def relay_answer(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    ok = hub.relay.answer(u["id"], int(b.get("id") or 0), b.get("result"), (str(b["error"])[:300] if b.get("error") else None))
+    return web.json_response({"ok": ok})
+
+
+@routes.get("/api/directory")
+async def directory_search(request):
+    """People in the Illinois directory whose name starts like ?q= (Outlook's address book on the user's PC)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    q = " ".join(request.query.get("q", "").split())[:80]
+    if len(q) < 2:
+        return web.json_response({"online": hub.relay.online(u["id"]), "people": []})
+    try:
+        people = await hub.relay.ask(u["id"], "directory", {"q": q.lower(), "limit": 8}, timeout=6)
+    except Offline as e:
+        return web.json_response({"online": False, "people": [], "error": str(e)})
+    except RuntimeError as e:
+        return web.json_response({"online": True, "people": [], "error": str(e)})
+    return web.json_response({"online": True, "people": people})
+
+
+@routes.get("/api/freebusy")
+async def freebusy(request):
+    """Busy times from Outlook (Exchange free/busy) for ?emails=a,b from ?start=<unix time> for ?days=, in 30-minute
+    slots starting at local midnight of the start day: 0 free, 1 tentative, 2 busy, 3 away, 4 elsewhere."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    emails = sorted({e["email"].lower() for e in mime.addresses(request.query.get("emails", ""))})[:15]
+    if not emails:
+        return jerr(400, "no addresses")
+    try:
+        start, days = float(request.query["start"]), min(14, max(1, int(request.query.get("days", 5))))
+    except (KeyError, ValueError):
+        return jerr(400, "start is required")
+    try:
+        r = await hub.relay.ask(u["id"], "freebusy", {"emails": emails, "start": int(start // 3600 * 3600), "days": days},
+                                timeout=12 + 3 * len(emails))
+    except Offline as e:
+        return jerr(503, str(e))
+    except RuntimeError as e:
+        return jerr(502, f"Outlook: {e}")
+    return web.json_response(r)
 
 
 @routes.get("/api/send/suggest")

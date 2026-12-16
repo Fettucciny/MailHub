@@ -581,6 +581,17 @@ async function compose({ mode, msg, to }) {
   const ccRow = h("div", { class: "crow", style: { display: showCc ? "" : "none" } }, h("span", {}, "Cc"), ccIn);
   const bccRow = h("div", { class: "crow", style: { display: "none" } }, h("span", {}, "Bcc"), bccIn);
   const cmd = (c, v) => () => { editor.focus(); document.execCommand(c, false, v); };
+  const availBox = h("div", { class: "avail-box", style: { display: "none" } });
+  const showAvail = () => {
+    const people = [toIn.value, ccIn.value].join(",");
+    availBox.replaceChildren(availability({ emails: people, start: new Date(), days: 5 }));
+  };
+  const toggleAvail = () => {
+    const on = availBox.style.display === "none";
+    availBox.style.display = on ? "" : "none";
+    if (on) showAvail();
+  };
+  [toIn, ccIn].forEach((el) => el.addEventListener("change", () => { if (availBox.style.display !== "none") showAvail(); }));
   const sendBtn = h("button", { class: "btn primary", onclick: () => send() }, "Send");
   const laterBtn = h("button", { class: "btn", onclick: () => sendLaterMenu() }, "Send later…");
   const overlay = h("div", { class: "overlay" }, h("div", { class: "modal" },
@@ -589,8 +600,9 @@ async function compose({ mode, msg, to }) {
     h("div", { class: "modal-body" },
       h("div", { class: "crow" }, h("span", {}, "From"), fromSel),
       h("div", { class: "crow" }, h("span", {}, "To"), toIn,
+        h("button", { class: "icon-btn", title: "When are they free? (from Outlook on your PC)", onclick: () => toggleAvail() }, icon("calendar"), "Availability"),
         h("button", { class: "icon-btn", onclick: () => { ccRow.style.display = ""; bccRow.style.display = ""; } }, "Cc/Bcc")),
-      ccRow, bccRow,
+      ccRow, bccRow, availBox,
       h("div", { class: "crow" }, h("span", {}, "Subject"), subjIn),
       h("div", { class: "toolbar" },
         h("button", { class: "icon-btn", onclick: cmd("bold"), title: "Bold" }, h("b", {}, "B")),
@@ -671,19 +683,30 @@ function addressSuggest(input) {
     input.value = head + text + ", " + after.replace(/^[^,]*,?\s*/, "");
     const at = (head + text + ", ").length; input.setSelectionRange(at, at);
     close(); input.focus();
+    input.dispatchEvent(new Event("change")); // e.g. the availability grid follows the recipients
   };
   const draw = () => {
     if (!items.length) return close();
     if (!box) { box = h("div", { class: "addr-suggest" }); input.parentElement.append(box); }
     box.style.left = input.offsetLeft + "px"; box.style.top = input.offsetTop + input.offsetHeight + 2 + "px"; box.style.width = input.offsetWidth + "px";
     box.replaceChildren(...items.map((p, i) => h("div", { class: "addr-opt" + (i === pick ? " on" : ""), onmousedown: (e) => { e.preventDefault(); choose(p); } },
-      avatar(p.name, p.email, "av sm"), h("div", { class: "grow" }, h("div", {}, p.name || p.email), p.name ? h("div", { class: "sub" }, p.email) : null))));
+      avatar(p.name, p.email, "av sm"), h("div", { class: "grow" }, h("div", {}, p.name || p.email, p.dir ? h("span", { class: "dir-tag", title: "From the directory in Outlook on your PC" }, "directory") : null),
+        h("div", { class: "sub" }, [p.name ? p.email : null, p.info].filter(Boolean).join(" · "))))));
   };
   input.addEventListener("input", debounce(async () => {
     const t = token();
     if (t.length < 2 || t.includes("<")) return close();
     const my = ++seq;
-    try { const r = await api("GET", `/api/contacts?q=${encodeURIComponent(t)}`); if (my !== seq) return; items = r.people; pick = 0; draw(); } catch { close(); }
+    let mine = [], dir = [];
+    const merge = () => {
+      if (my !== seq) return;
+      const seen = new Set(mine.map((p) => p.email));
+      items = [...mine, ...dir.filter((p) => !seen.has(p.email)).map((p) => ({ ...p, dir: true }))].slice(0, 10);
+      pick = Math.min(pick, Math.max(0, items.length - 1)); draw();
+    };
+    // your own mail answers at once; the directory (Outlook on your PC, through DeskWidget) a moment later
+    api("GET", `/api/contacts?q=${encodeURIComponent(t)}`).then((r) => { mine = r.people; merge(); }).catch(() => {});
+    if (t.length >= 3) api("GET", `/api/directory?q=${encodeURIComponent(t)}`).then((r) => { dir = r.people || []; merge(); }).catch(() => {});
   }, 150));
   input.addEventListener("keydown", (e) => {
     if (!box) return;
@@ -692,6 +715,52 @@ function addressSuggest(input) {
     else if (e.key === "Escape") { e.stopPropagation(); close(); }
   });
   input.addEventListener("blur", () => setTimeout(close, 150));
+}
+
+// ------------------------------------------------------------------ availability (Exchange free/busy, from Outlook on your PC)
+const AVAIL_HOURS = [8, 18];
+const FB_CLASS = { 0: "free", 1: "tent", 2: "busy", 3: "away", 4: "else" };
+function availability({ emails, start, days = 5, mark = null, onPick = null }) {
+  const box = h("div", { class: "avail" }, h("div", { class: "help" }, "Asking Outlook…"));
+  const own = S.accounts.map((a) => a.email.toLowerCase());
+  const people = [...new Set(String(emails).split(",").map((x) => (x.match(/<([^>]+)>/) || [, x])[1].trim().toLowerCase()).filter((x) => x.includes("@")))];
+  if (!people.length) { box.replaceChildren(h("div", { class: "help" }, "Add people to see when they're free.")); return box; }
+  const ask = [...new Set([...people, ...own])];
+  // business days from `start`
+  const dayList = [];
+  for (let d = new Date(start); dayList.length < days; d = addDays(d, 1)) if (d.getDay() % 6) dayList.push(startOfDay(d));
+  const span = Math.ceil((dayList[dayList.length - 1] - dayList[0]) / 864e5) + 1;
+  api("GET", `/api/freebusy?emails=${encodeURIComponent(ask.join(","))}&start=${Math.floor(+dayList[0] / 1000)}&days=${span}`).then((r) => {
+    const rows = [];
+    const slotAt = (p, t) => p.slots ? p.slots[Math.floor((t - r.start) / (r.minutes * 60))] : undefined;
+    const cell = (p, t) => h("div", { class: "fb " + (FB_CLASS[slotAt(p, t)] || "none"),
+      title: new Date(t * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" }),
+      onclick: onPick ? () => onPick(t) : null });
+    const dayCells = (p) => dayList.map((d) => {
+      const cells = [];
+      for (let hr = AVAIL_HOURS[0]; hr < AVAIL_HOURS[1]; hr += 0.5) {
+        const t = +d / 1000 + hr * 3600;
+        const c = cell(p, t);
+        if (mark && t < mark[1] && t + 1800 > mark[0]) c.classList.add("mark");
+        cells.push(c);
+      }
+      return h("div", { class: "fb-day" }, cells);
+    });
+    rows.push(h("div", { class: "fb-row head" }, h("div", { class: "fb-name" }),
+      dayList.map((d) => h("div", { class: "fb-day label" }, d.toLocaleDateString(undefined, { weekday: "short", day: "numeric" }),
+        h("span", { class: "help" }, ` ${AVAIL_HOURS[0]}–${AVAIL_HOURS[1] > 12 ? AVAIL_HOURS[1] - 12 : AVAIL_HOURS[1]}`)))));
+    for (const email of [...people, ...own.filter((o) => !people.includes(o))]) {
+      const p = r.people[email] || { error: "no answer" };
+      const mine = own.includes(email) && !people.includes(email);
+      if (mine && p.error) continue; // your accounts Outlook can't see (Gmail and such): leave them out
+      rows.push(h("div", { class: "fb-row" + (mine ? " me" : "") }, h("div", { class: "fb-name", title: email }, mine ? `You (${email})` : email),
+        p.error ? h("div", { class: "help fb-err" }, p.error) : dayCells(p)));
+    }
+    box.replaceChildren(...rows, h("div", { class: "fb-legend help" },
+      h("span", { class: "fb busy" }), "busy ", h("span", { class: "fb tent" }), "tentative ", h("span", { class: "fb away" }), "away",
+      onPick ? " · click a time to move the event there" : ""));
+  }).catch((e) => box.replaceChildren(h("div", { class: "help" }, e.message)));
+  return box;
 }
 
 const fmtOffset = (m) => `${m < 0 ? "-" : "+"}${String(Math.floor(Math.abs(m) / 60)).padStart(2, "0")}:${String(Math.abs(m) % 60).padStart(2, "0")}`;
@@ -1283,6 +1352,17 @@ async function eventDialog({ start, end, title = "", notes = "", location = "" }
   const sDate = h("input", { type: "date", value: isoDate(start) }), sTime = h("input", { type: "time", value: hhmm(start), step: 300 });
   const eDate = h("input", { type: "date", value: isoDate(end) }), eTime = h("input", { type: "time", value: hhmm(end), step: 300 });
   const locIn = h("input", { type: "text", value: location, placeholder: "Location" });
+  const peopleIn = h("input", { type: "text", placeholder: "People (to see when they're free; they aren't invited)" });
+  addressSuggest(peopleIn);
+  const availBox = h("div", { class: "avail-box" });
+  const showAvail = () => {
+    if (!peopleIn.value.trim()) { availBox.replaceChildren(); return; }
+    const s = at(sDate, sTime), e = at(eDate, eTime);
+    const day = new Date(s); day.setHours(0, 0, 0, 0);
+    availBox.replaceChildren(availability({ emails: peopleIn.value, start: day, days: 3, mark: allDay.checked ? null : [s / 1000, e / 1000],
+      onPick: (t) => { const d = new Date(t * 1000); sDate.value = isoDate(d); sTime.value = hhmm(d); sDate.onchange(); showAvail(); } }));
+  };
+  peopleIn.addEventListener("change", showAvail);
   const notesIn = h("textarea", { rows: 4, placeholder: "Notes" }); notesIn.value = notes;
   const alertSel = h("select", {}, [["0", "No alert"], ["10", "10 minutes before"], ["30", "30 minutes before"], ["60", "1 hour before"], ["1440", "1 day before"]]
     .map(([v, l]) => h("option", { value: v, selected: v === "30" }, l)));
@@ -1291,7 +1371,7 @@ async function eventDialog({ start, end, title = "", notes = "", location = "" }
   // moving the start keeps the length
   let len = +end - +start;
   const at = (d, t) => new Date(`${d.value}T${t.value || "00:00"}`);
-  sDate.onchange = sTime.onchange = () => { const s = at(sDate, sTime), e = new Date(+s + len); eDate.value = isoDate(e); eTime.value = hhmm(e); };
+  sDate.onchange = sTime.onchange = () => { const s = at(sDate, sTime), e = new Date(+s + len); eDate.value = isoDate(e); eTime.value = hhmm(e); if (peopleIn.value.trim()) showAvail(); };
   eDate.onchange = eTime.onchange = () => { len = Math.max(0, at(eDate, eTime) - at(sDate, sTime)); };
   const saveBtn = h("button", { class: "btn primary", onclick: save }, "Save");
   const overlay = h("div", { class: "overlay", onclick: (ev) => { if (ev.target === overlay) overlay.remove(); } }, h("div", { class: "modal small" },
@@ -1301,7 +1381,7 @@ async function eventDialog({ start, end, title = "", notes = "", location = "" }
       h("div", { class: "crow" }, h("span", {}, "Ends"), eDate, eTime),
       h("label", { class: "check" }, allDay, "All day"),
       h("div", { class: "crow" }, h("span", {}, "Calendar"), calSel),
-      locIn, notesIn,
+      locIn, peopleIn, availBox, notesIn,
       h("div", { class: "crow" }, h("span", {}, "Alert"), alertSel)),
     h("div", { class: "modal-foot" }, err, h("div", { class: "spacer" }), h("button", { class: "btn", onclick: () => overlay.remove() }, "Cancel"), saveBtn)));
   document.body.append(overlay);

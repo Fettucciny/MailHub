@@ -28,7 +28,7 @@ st, r, _ = a.req("POST", "/api/login", {"username": "alice", "password": "alice-
 t.check("login", st == 200, r)
 ACCT = a.req("GET", "/api/folders")[1][0]["id"]
 
-with Progress("MailHub feature tests", total=4, unit="parts") as job:
+with Progress("MailHub feature tests", total=5, unit="parts") as job:
     # ---------------------------------------------------------------- 1. address suggestions
     job.update(0, message="address suggestions")
     remote('''
@@ -142,7 +142,64 @@ print(urllib.request.urlopen(r).status)
     v = a.req("GET", f"/api/calendar/view?start={t0}&end={t1}")[1]
     t.check("delete", st == 200 and not any(e["title"] == "Dentist" for e in v["events"]), v["events"])
 
-    job.update(3, message="done")  # MailHub-TestCal stays (tools/drive.sh's calendar scenes use it)
+    # ---------------------------------------------------------------- 4. Outlook on the PC, relayed
+    job.update(3, message="relay: directory and free/busy")
+    import threading
+    v = a.req("GET", "/api/directory?q=smith")[1]
+    t.check("no PC polling: directory says offline", v["online"] is False and v["people"] == [], v)
+    st, v, _ = a.req("GET", f"/api/freebusy?emails=jane%40uni.test&start={time.time()}")
+    t.check("no PC polling: free/busy says Outlook isn't connected", st == 503 and "Outlook" in v.get("error", ""), v)
+    DIR = [{"name": "Jane Smithson", "email": "jsmith@uni.test", "info": "Lecturer · Physics"}]
+    asked = []
+
+    def fake_pc(stop):
+        """Stands in for DeskWidget: answers as Outlook would (made-up people only)."""
+        pc = t.Client()
+        pc.req("POST", "/api/login", {"username": "alice", "password": "alice-mailhub-1"})
+        while not stop.is_set():
+            st, r, _ = pc.req("GET", "/api/relay/next?wait=3")
+            for j in (r or {}).get("jobs", []):
+                asked.append(j["kind"])
+                if j["kind"] == "directory":
+                    res = [p for p in DIR if j["args"]["q"].split()[0] in p["name"].lower()]
+                    pc.req("POST", "/api/relay/answer", {"id": j["id"], "result": res})
+                elif j["args"]["emails"] == ["broken@uni.test"]:
+                    pc.req("POST", "/api/relay/answer", {"id": j["id"], "error": "Outlook isn't answering"})
+                else:
+                    day0 = j["args"]["start"] // 86400 * 86400
+                    ppl = {e: ({"slots": "0" * 18 + "22" + "0" * 28} if e == "jsmith@uni.test" else {"error": "Outlook can't see their calendar"})
+                           for e in j["args"]["emails"]}
+                    pc.req("POST", "/api/relay/answer", {"id": j["id"], "result": {"start": day0, "minutes": 30, "people": ppl}})
+
+    stop = threading.Event()
+    th = threading.Thread(target=fake_pc, args=(stop,), daemon=True)
+    th.start()
+    time.sleep(1.5)
+    v = a.req("GET", "/api/directory?q=jane")[1]
+    t.check("directory answered by the PC", v["online"] and [p["email"] for p in v["people"]] == ["jsmith@uni.test"], v)
+    n = len(asked)
+    a.req("GET", "/api/directory?q=jane")
+    t.check("the same search again comes from the cache", len(asked) == n, asked)
+    st, v, _ = a.req("GET", f"/api/freebusy?emails=Jane%20%3Cjsmith%40uni.test%3E,%20out%40else.test&start={time.time()}&days=3")
+    t.check("free/busy answered by the PC", st == 200 and v["people"]["jsmith@uni.test"]["slots"][18:20] == "22"
+            and "error" in v["people"]["out@else.test"], v)
+    st, v, _ = a.req("GET", f"/api/freebusy?emails=broken%40uni.test&start={time.time()}")
+    t.check("an Outlook error comes back as one", st == 502 and "isn't answering" in v.get("error", ""), v)
+    # bob can't read alice's questions or answer them
+    b = t.Client()
+    b.req("POST", "/api/login", {"username": "bob", "password": "bob-mailhub-1"})
+    st, v, _ = b.req("GET", "/api/relay/next?wait=1")
+    t.check("bob's poll gets none of alice's questions", st == 200 and v["jobs"] == [], v)
+    st, v, _ = b.req("POST", "/api/relay/answer", {"id": 1, "result": []})
+    t.check("bob can't answer alice's question", st == 200 and v["ok"] is False, v)
+    v = b.req("GET", "/api/directory?q=jane")[1]
+    t.check("alice's PC doesn't answer bob", v["online"] is False, v)
+    st, v, _ = a.req("GET", "/api/freebusy?start=1")
+    t.check("free/busy without addresses is refused", st == 400)
+    stop.set()
+    th.join(10)
+
+    job.update(4, message="done")  # MailHub-TestCal stays (tools/drive.sh's calendar scenes use it)
 
 failed = [n for n, ok in t.results if not ok]
 print(f"\n{len(t.results) - len(failed)}/{len(t.results)} passed" + (f"; failed: {failed}" if failed else ""))
