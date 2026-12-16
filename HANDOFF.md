@@ -284,7 +284,9 @@ no sender or subject).
   them pushes are off (log: "push: no APNs key configured").
 - Tests: `tools/push_test.py` (after `test_reset.sh` + `api_test.py`), 19 checks; the TEST instance runs with
   `MAILHUB_APNS_MEMORY=1` (pushes recorded, `GET /api/push/test-sent`). Passed 2026-12-16. The Swift code has
-  no local compiler (no Mac): the TestFlight run is its compile check.
+  no local compiler (no Mac): the TestFlight run is its compile check. First build: 1.0 (2), uploaded 2026-12-16
+  (run started by hand: the force-push of the rewritten history triggered no workflow). Server deployed with
+  pushes on the same day; Apple accepted its key (a fake token got `BadDeviceToken`).
 
 Still open:
 - **Install on the phone and check there**: first TestFlight build, permission prompt, a real push (wait for real
