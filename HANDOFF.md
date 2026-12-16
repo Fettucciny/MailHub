@@ -302,6 +302,15 @@ no sender or subject).
   calls gone are dropped. APNs key: the team key in `/mnt/user/appdata/deskwidget-relay/secrets/apns.p8`, mounted
   read-only at `/apns`; key id / team / topic in `/mnt/user/appdata/mailhub/apns.env` (not in the repo); without
   them pushes are off (log: "push: no APNs key configured").
+- **Scams and the review panel (2026-12-16):** a fake Robinhood mail (name spelled with Armenian/Cyrillic letters
+  and invisible tag characters, a .mobileconfig lure) scored 1 and was pushed. `risk.py` now flags disguised names
+  (`risk.disguised`, +3, also for known senders), invisible characters in subjects (+1), configuration-profile
+  attachments/types and text asking to install a profile (+2, unknown senders). Suspicious mail (risk >= 3) is never
+  pushed (`_announce_new`) and, in auto mode, goes to Junk (`_decide`, risk is assessed first). Screening's spam
+  cards are now `mail` cards: spam_log moves + every suspicious mail + (trial only) disagreements, keyed
+  `mail:<account>:<Message-ID>`, coloured by where the mail is (blue Inbox, purple Junk), no reason or "who moved
+  it". `POST /api/screening/real|junk` is ground truth: moves the mail, labels the sender, marks MailHub's opposite
+  move undone (keep/revert from older apps map to real/junk). The user switched the filter from trial to auto.
 - **Mail moved to Junk after its push (2026-12-16):** Outlook moved two UPS notices to Junk ~70 s after delivery
   (its own headers said SCL 1, not spam), after their push. Each new-mail push now has an `apns-collapse-id`
   (`new-<first id>`), remembered by Message-ID for an hour. A new row in Junk is mail moved by the provider or

@@ -231,18 +231,19 @@ class SpamFilter:
                          [(r["id"], v.astype(np.float32).tobytes()) for r, v in zip(order, vecs)])
         acct = worker.acct
         user = self.db.one("SELECT * FROM users WHERE id=?", (acct["user_id"],))
+        risks = {}
+        for r in order:   # phishing signs first: the spam decision moves suspicious mail to Junk
+            try:
+                risks[r["id"]] = self._assess_risk(user["id"], acct, r["id"])
+            except Exception:  # noqa: BLE001
+                log.exception("risk check failed for %s", r["id"])
         for k, r in enumerate(order):
             v = vecs[k] if vecs is not None else None
             try:
-                self._decide(worker, user, acct, r, v)
+                self._decide(worker, user, acct, r, v, risks.get(r["id"]))
             except Exception:  # noqa: BLE001
                 log.exception("spam decision failed for %s", r["id"])
         self.dirty[user["id"]] = self.dirty.get(user["id"], 0) + len(order)
-        for r in order:
-            try:
-                self._assess_risk(user["id"], acct, r["id"])
-            except Exception:  # noqa: BLE001
-                log.exception("risk check failed for %s", r["id"])
         if user["spam_mode"] == "trial":
             for r in order:
                 try:
@@ -254,7 +255,7 @@ class SpamFilter:
                           f"WHERE m.id IN ({marks})", ids)
         self.app.calendar.consider(acct, fresh)
 
-    def _assess_risk(self, user_id: int, acct, msg_id: int) -> None:
+    def _assess_risk(self, user_id: int, acct, msg_id: int) -> tuple[int, list[str]] | None:
         """Phishing signs (risk.py): agents skip suspicious mail, the reader warns and disables links."""
         import os
         r = self.db.one("SELECT * FROM messages WHERE id=?", (msg_id,))
@@ -275,6 +276,7 @@ class SpamFilter:
                   (score, json.dumps(why, ensure_ascii=False) if why else None, msg_id))
         if score >= risk.SUSPICIOUS:
             log.info("message %s looks suspicious (%d): %s", msg_id, score, "; ".join(why))
+        return score, why
 
     def score(self, user_id: int, r, vec, facts) -> float | None:
         m = self.models.get(user_id)
@@ -283,13 +285,14 @@ class SpamFilter:
         x = np.concatenate([vec, self.features(facts, r["auth_pass"], r["list_unsub"])])
         return float(m.p(x[None, :])[0])
 
-    def _decide(self, worker, user, acct, r, vec) -> None:
+    def _decide(self, worker, user, acct, r, vec, risky: tuple[int, list[str]] | None = None) -> None:
         if r["spam_checked"]:
             return
         facts = self.sender_facts(user["id"], r["from_addr"])
         p = self.score(user["id"], r, vec, facts)
         action, reason = None, None
-        # the providers decide what is spam: no action on the score (p), only on sender history and labels
+        # the providers decide what is spam: no action on the score (p), only on sender history, labels and
+        # phishing signs (risk.py; the user asked 2026-12-16 for scams caught by MailHub to go to Junk)
         if r["special"] == "junk" and r["date"] and r["date"] > time.time() - RESCUE_DAYS * 86400:
             if facts["label"] == 0:
                 action, reason = "rescue", "you marked this sender as not spam"
@@ -302,6 +305,8 @@ class SpamFilter:
         elif r["special"] == "inbox" and (r["date"] or 0) > (acct["created"] or 0):
             if facts["label"] == 1:
                 action, reason = "junk", "you marked this sender as spam"
+            elif risky and risky[0] >= risk.SUSPICIOUS and facts["label"] != 0:
+                action, reason = "junk", "it looks like phishing or a scam: " + "; ".join(risky[1][:3])
         self.db.x("UPDATE messages SET spam_p=?, spam_checked=1 WHERE id=?", (p, r["id"]))
         if action is None or user["spam_mode"] != "auto":
             if action:

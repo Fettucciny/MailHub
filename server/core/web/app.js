@@ -1484,10 +1484,12 @@ async function eventDialog({ start, end, title = "", notes = "", location = "" }
 }
 
 // ------------------------------------------------------------------ screening
-// MailHub's recent automatic decisions (/api/screening): mail the spam filter moved, events the calendar agent
-// added, spam-trial disagreements. As on the iPhone: drag a card right to keep what MailHub did, left to undo it;
-// drag all the way to do it at once, and several cards can be dragged at the same time (touch screens). With a
-// mouse, the buttons on each card do the same, and ticked cards can be done together.
+// The review panel (/api/screening): mail to score, blue (real mail, Inbox) or purple (junk), and events the
+// calendar agent added. A mail card is coloured by where the mail is now and says nothing about who moved it; the
+// user's score is the ground truth (the mail goes there, MailHub learns). As on the iPhone: drag a mail card right
+// for real mail, left for junk; a calendar card right to keep it, left to undo it; drag all the way to do it at
+// once, several at the same time on touch screens. With a mouse, the buttons do the same, and ticked cards can be
+// done together.
 const SCR = { items: [], filter: localStorage.scrFilter || "open", sel: new Set(), loaded: false, error: "", rows: new Map() };
 let $scr, $scrList, $scrBar;
 
@@ -1519,8 +1521,8 @@ function buildScreening() {
     h("div", { class: "cal-head" }, h("h2", {}, "Screening"), seg, h("div", { class: "spacer" }),
       h("button", { class: "icon-btn", title: "Refresh", onclick: () => loadScreening() }, icon("refresh"))),
     h("div", { class: "scr-scroll" }, h("div", { class: "scr-inner" }, $scrBar, $scrList,
-      h("p", { class: "help scr-foot" }, "Drag a card right to keep what MailHub did, left to undo it; drag all the way to do it at once. ",
-        "On a touch screen you can drag several at the same time. With a mouse, use the buttons, or tick cards to do them together. MailHub learns from both."))));
+      h("p", { class: "help scr-foot" }, "Mail: drag right for real mail (blue, Inbox), left for junk (purple). Calendar: drag right to keep, left to undo. ",
+        "Drag all the way to do it at once; on a touch screen you can drag several at the same time. With a mouse, use the buttons, or tick cards to do them together. MailHub learns from every choice."))));
   return $scr;
 }
 
@@ -1533,23 +1535,29 @@ function renderScreening() {
   else if (SCR.error && !SCR.items.length) $scrList.replaceChildren(h("div", { class: "cal-empty" }, "Can't load: " + SCR.error));
   else if (!shown.length) $scrList.replaceChildren(h("div", { class: "cal-empty" },
     h("div", { class: "scr-done" }, icon("shield")), h("b", {}, SCR.filter === "open" ? "All reviewed" : "Nothing yet"),
-    h("div", { class: "help" }, "MailHub's spam and calendar decisions from the last two weeks show here.")));
+    h("div", { class: "help" }, "Mail to score and calendar additions from the last two weeks show here.")));
   else $scrList.replaceChildren(...shown.map((it) => { const r = scrRow(it); SCR.rows.set(it.key, r); return r; }));
   renderScrBulk();
 }
 
 function renderScrBulk() {
   const picked = SCR.items.filter((i) => SCR.sel.has(i.key) && i.state === "open");
+  const mail = picked.filter((i) => i.kind === "mail"), cal = picked.filter((i) => i.kind !== "mail");
   $scrBar.classList.toggle("on", picked.length > 0);
   $scrBar.replaceChildren(...(picked.length ? [
     h("span", {}, `${picked.length} selected`), h("div", { class: "spacer" }),
-    h("button", { class: "btn keep", onclick: () => picked.forEach((i) => scrAct("keep", i)) }, icon("check"), " Keep"),
-    h("button", { class: "btn undo", onclick: () => picked.forEach((i) => scrAct("revert", i)) }, icon("undo"), " Undo what MailHub did"),
+    ...(mail.length ? [
+      h("button", { class: "btn real", onclick: () => mail.forEach((i) => scrAct("real", i)) }, icon("inbox"), " Real mail"),
+      h("button", { class: "btn junk", onclick: () => mail.forEach((i) => scrAct("junk", i)) }, icon("junk"), " Junk")] : []),
+    ...(cal.length ? [
+      h("button", { class: "btn keep", onclick: () => cal.forEach((i) => scrAct("keep", i)) }, icon("check"), " Keep"),
+      h("button", { class: "btn undo", onclick: () => cal.forEach((i) => scrAct("revert", i)) }, icon("undo"), " Not relevant")] : []),
     h("button", { class: "btn", onclick: () => { SCR.sel.clear(); renderScreening(); } }, "Clear")] : []));
 }
 
-const SCR_KIND = (it) => it.kind === "calendar" ? ["calendar", "#5b9dff"] : it.kind === "trial" ? ["scale", "#b48cf2"]
-  : it.action === "rescue" ? ["inbox", "#46a758"] : ["junk", "#ff6b5e"];
+const SCR_BLUE = "#4c8dff", SCR_PURPLE = "#a46cf5";   // real mail (Inbox) and junk
+const SCR_KIND = (it) => it.kind === "calendar" ? ["calendar", "#46a758"]
+  : it.place === "junk" ? ["junk", SCR_PURPLE] : ["inbox", SCR_BLUE];
 
 function relTime(ts) {
   const s = ts - Date.now() / 1000, a = Math.abs(s);
@@ -1559,7 +1567,29 @@ function relTime(ts) {
   return rt.format(Math.round(s / 86400), "day");
 }
 
+// a mail to score: coloured by where it is now; the two choices are always there (a choice can be changed)
+function scrMailCard(it) {
+  const [ic, tint] = SCR_KIND(it);
+  const open = it.state === "open";
+  const title = h("div", { class: "scr-title" + (it.message_id ? " link" : "") }, it.title);
+  if (it.message_id) title.addEventListener("click", () => { setApp("mail"); S.sel = new Set([it.message_id]); openMessage(it.message_id); });
+  const tick = open ? h("input", { type: "checkbox", class: "scr-tick", title: "Select", checked: SCR.sel.has(it.key) || null,
+    onchange: (e) => { e.target.checked ? SCR.sel.add(it.key) : SCR.sel.delete(it.key); renderScrBulk(); } }) : h("span", { class: "scr-tick" });
+  return h("div", { class: "scr-card mail " + (it.place === "junk" ? "junk" : "real") + (open ? "" : " done") },
+    tick,
+    h("div", { class: "scr-ic", style: { color: tint, background: `color-mix(in srgb, ${tint} 18%, transparent)` } }, icon(ic)),
+    h("div", { class: "scr-body" },
+      h("div", { class: "scr-top" }, h("span", { class: "scr-sum", style: { color: tint } }, it.place === "junk" ? "Junk" : "Inbox"),
+        h("div", { class: "spacer" }), it.when ? h("span", { class: "scr-when" }, relTime(it.when)) : null),
+      title,
+      it.from ? h("div", { class: "scr-from" }, it.from) : null),
+    h("div", { class: "scr-acts" + (open ? "" : " shown") },
+      h("button", { class: "btn real" + (it.choice === "real" ? " on" : ""), onclick: () => scrAct("real", it) }, icon("inbox"), " Real mail"),
+      h("button", { class: "btn junk" + (it.choice === "junk" ? " on" : ""), onclick: () => scrAct("junk", it) }, icon("junk"), " Junk")));
+}
+
 function scrCard(it) {
+  if (it.kind === "mail") return scrMailCard(it);
   const [ic, tint] = SCR_KIND(it);
   const open = it.state === "open";
   const title = h("div", { class: "scr-title" + (it.message_id ? " link" : "") }, it.title);
@@ -1586,9 +1616,15 @@ function scrCard(it) {
 // one card with its drag-to-act layer; every row tracks its own pointer, so several can be dragged at once
 function scrRow(it) {
   const open = it.state === "open";
-  const left = open ? { label: it.keep_label, ic: "check", cls: "keep", run: () => scrAct("keep", it) }
-    : it.can_reopen !== false ? { label: "Undo", ic: "undo", cls: "plain", run: () => scrAct("reopen", it) } : null;
-  const right = open ? { label: it.revert_label, ic: "undo", cls: "undo", run: () => scrAct("revert", it) } : left;
+  let left, right;
+  if (it.kind === "mail") {
+    left = { label: "Real mail", ic: "inbox", cls: "real", run: () => scrAct("real", it) };
+    right = { label: "Junk", ic: "junk", cls: "junk", run: () => scrAct("junk", it) };
+  } else {
+    left = open ? { label: it.keep_label, ic: "check", cls: "keep", run: () => scrAct("keep", it) }
+      : it.can_reopen !== false ? { label: "Undo", ic: "undo", cls: "plain", run: () => scrAct("reopen", it) } : null;
+    right = open ? { label: it.revert_label, ic: "undo", cls: "undo", run: () => scrAct("revert", it) } : left;
+  }
   const under = h("div", { class: "scr-under" },
     h("div", { class: "side l " + (left?.cls || "") }, left ? [icon(left.ic), h("span", {}, left.label)] : null),
     h("div", { class: "side r " + (right?.cls || "") }, right ? [h("span", {}, right.label), icon(right.ic)] : null));
@@ -1637,16 +1673,17 @@ function scrRow(it) {
 }
 
 async function scrAct(action, it) {
-  const old = it.state;
-  const next = action === "keep" ? "kept" : action === "revert" ? "reverted" : "open";
-  it.state = next; SCR.sel.delete(it.key);
+  const old = { state: it.state, choice: it.choice, place: it.place };
+  if (it.kind === "mail") { it.state = "done"; it.choice = action; it.place = action === "real" ? "inbox" : "junk"; }
+  else it.state = action === "keep" ? "kept" : action === "revert" ? "reverted" : "open";
+  SCR.sel.delete(it.key);
   scrUpdateRow(it);
   setScrBadge();
   try {
     await api("POST", `/api/screening/${action}`, { key: it.key });
-    if (it.kind === "spam") { loadFolders(); if (S.app === "mail") loadList(); }
+    if (it.kind === "mail") { loadFolders(); if (S.app === "mail") loadList(); }
   } catch (e) {
-    it.state = old; scrUpdateRow(it); setScrBadge(); fail(e);
+    Object.assign(it, old); scrUpdateRow(it); setScrBadge(); fail(e);
   }
 }
 

@@ -11,13 +11,23 @@ from __future__ import annotations
 
 import html as htmllib
 import re
+import unicodedata
 import urllib.parse
 
 SUSPICIOUS = 3   # score at which a message counts as suspicious
 
 RISKY_EXT = {".html", ".htm", ".shtml", ".xhtml", ".svg", ".zip", ".rar", ".7z", ".gz", ".tar", ".iso", ".img", ".vhd",
              ".exe", ".scr", ".com", ".bat", ".cmd", ".js", ".jse", ".vbs", ".vbe", ".wsf", ".hta", ".lnk", ".one",
-             ".docm", ".xlsm", ".pptm", ".xlam", ".msi", ".ps1", ".jar", ".appx", ".cab", ".pdf.exe"}
+             ".docm", ".xlsm", ".pptm", ".xlam", ".msi", ".ps1", ".jar", ".appx", ".cab", ".pdf.exe",
+             ".mobileconfig", ".mobileprovision", ".reg", ".apk", ".dmg", ".pkg", ".xll", ".application"}
+RISKY_TYPES = {"application/x-apple-aspen-config", "application/x-ms-application", "application/vnd.android.package-archive"}
+# characters that show nothing (or reorder text) in a name or subject: used to spell a brand so filters miss it
+# (2026-12-16: "Robinhood" spelled with Armenian and Cyrillic letters and invisible tag characters). Not the
+# zero-width joiner or VS16 (emoji sequences), nor tag characters after the black flag (regional flags).
+_INVISIBLE = re.compile("[\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"
+                        "\U000e0000-\U000e007f\U000e0100-\U000e01ef]")
+_LOOKALIKE_SCRIPTS = {"LATIN", "CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE"}
+_PROFILE = re.compile(r"\.mobileconfig\b|\bconfiguration profile|\binstall (?:the |this )?profile|描述文件", re.I)
 SHORTENERS = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "buff.ly", "rebrand.ly", "cutt.ly", "t.ly",
               "shorturl.at", "rb.gy", "tiny.cc", "s.id"}
 _A = re.compile(r"<a\b[^>]*\bhref\s*=\s*[\"']?([^\"'\s>]+)[^>]*>(.*?)</a\s*>", re.I | re.S)
@@ -54,6 +64,19 @@ def _base(host: str) -> str:
     if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in ("co", "com", "ac", "org", "net", "edu", "gov"):
         return ".".join(parts[-3:])
     return ".".join(parts[-2:])
+
+
+def disguised(text: str) -> bool:
+    """Invisible characters, or a word mixing Latin with look-alike letters (Cyrillic а, Armenian օ, Greek ο)."""
+    if not text:
+        return False
+    if "\U0001f3f4" not in text and _INVISIBLE.search(text):
+        return True
+    for word in re.findall(r"\w+", text):
+        scripts = {unicodedata.name(ch, "").split(" ")[0] for ch in word if ch.isalpha()}
+        if len(scripts & _LOOKALIKE_SCRIPTS) >= 2:
+            return True
+    return False
 
 
 def assess(row, facts: dict, parsed, known_msgids: set[str], spam_p: float | None) -> tuple[int, list[str]]:
@@ -118,18 +141,29 @@ def assess(row, facts: dict, parsed, known_msgids: set[str], spam_p: float | Non
         score += 1
         why += sorted(odd)[:2]
     risky = [a["name"] for a in parsed.attachments
-             if not a["inline"] and any(a["name"].lower().endswith(x) for x in RISKY_EXT)]
+             if not a["inline"] and (any(a["name"].lower().endswith(x) for x in RISKY_EXT)
+                                     or (a.get("type") or "").lower() in RISKY_TYPES)]
     if risky:
         score += 2
         why.append("attachments of a kind often used to attack: " + ", ".join(risky[:3]))
     if spam_p is not None and spam_p >= 0.95:  # the per-user model is noisy below this (legit mail at 0.8-0.9)
         score += 1
         why.append(f"the spam filter rates it {spam_p:.2f}")
+    body = (parsed.text or "") + " " + _TAG.sub(" ", parsed.html or "")
+    if not known and _PROFILE.search(body):
+        score += 2
+        why.append("it asks you to install a configuration profile, which can take over a phone's settings")
     if known and (row["auth_pass"] or not auth):
         score = max(0, score - 2)  # someone you correspond with: only strong signs remain
+    # a sender name spelled to slip past filters has no honest use: counts in full, for known senders too
+    if disguised(row["from_name"] or ""):
+        score += SUSPICIOUS
+        why.append("the sender's name is disguised with look-alike or invisible characters")
+    elif disguised(row["subject"] or ""):
+        score += 1
+        why.append("the subject hides invisible or look-alike characters")
     # text written to steer AI assistants: legitimate mail has no reason to contain it, and a known
     # sender's hacked account is a common way in, so this counts in full for everyone
-    body = (parsed.text or "") + " " + _TAG.sub(" ", parsed.html or "")
     hit = _INJECTION.search(body)
     if hit:
         score += SUSPICIOUS

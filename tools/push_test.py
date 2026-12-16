@@ -195,7 +195,7 @@ if first:
     v = wait_for(lambda: next((v for v in trial_items("disagree") if subj in (v["subject"] or "")), None), 60, 2)
     check("trial: provider's verdict is now Junk", v and v["provider"] == "junk" and v["verdict"] == "inbox", v)
     card = next((i for i in a.req("GET", "/api/screening")[1].get("items", [])
-                 if i.get("kind") == "trial" and subj in json.dumps(i)), None)
+                 if i.get("kind") == "mail" and i.get("place") == "junk" and subj in json.dumps(i)), None)
     check("it shows in Screening", card is not None, [i.get("kind") for i in a.req("GET", "/api/screening")[1].get("items", [])])
 a.req("PATCH", "/api/me", {"spam_mode": "auto"})
 

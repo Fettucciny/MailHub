@@ -1489,28 +1489,27 @@ async def screening_list(request):
 
 @routes.post("/api/screening/{action}")
 async def screening_act(request):
-    """{"key"}: keep (it was right), revert (undo what MailHub did, and learn) or reopen (undo a swipe)."""
+    """{"key"}: for a mail, real or junk (the user's score: the mail goes there, MailHub learns); for a calendar
+    event, keep, revert (not relevant) or reopen (undo a swipe). Older apps send keep/revert for mail too."""
     hub: MailHub = request.app["hub"]
     u = user_of(request)
     action = request.match_info["action"]
     key = str((await request.json()).get("key") or "")
     kind, _, ref = key.partition(":")
+    if kind == "mail" and action in ("keep", "revert"):
+        action = "real" if action == "keep" else "junk"
     try:
-        if action == "keep":
+        if action in ("real", "junk"):
+            if kind != "mail":
+                return jerr(400, "only mail can be scored as real or junk")
+            await asyncio.to_thread(hub.screening.choose, u["id"], key, action)
+        elif action == "keep":
             await asyncio.to_thread(hub.screening.keep, u["id"], key)
         elif action == "reopen":
             await asyncio.to_thread(hub.screening.reopen, u["id"], key)
         elif action == "revert":
-            if kind == "spam" and ref.isdigit():
-                resp = await _spam_undo(hub, u, int(ref))
-                if resp.status != 200:
-                    return resp
-            elif kind == "cal" and ref.isdigit():
+            if kind == "cal" and ref.isdigit():
                 await asyncio.to_thread(hub.calendar.mark_irrelevant, u["id"], int(ref))
-            elif kind == "trial":
-                aid, _, msgid = ref.partition(":")
-                if not hub.spam.trial_feedback(u["id"], int(aid), msgid, "provider"):
-                    return jerr(404, "not found")
             else:
                 return jerr(400, "unknown item")
             hub.db.x("INSERT OR REPLACE INTO screening_reviewed(user_id, key, action, ts) VALUES(?,?,?,?)",
@@ -1521,6 +1520,8 @@ async def screening_act(request):
         return jerr(404, "not found")
     except CalDAVError as e:
         return jerr(502, str(e))
+    except (RuntimeError, TimeoutError) as e:   # the mail's account isn't connected, or the move timed out
+        return jerr(503, str(e) or "couldn't move the mail right now")
     return web.json_response({"ok": True})
 
 

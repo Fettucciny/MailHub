@@ -214,8 +214,12 @@ st, r, _ = a.req("POST", f"/api/messages/{gmsg['id']}/calendar")
 check("'Add to calendar' again doesn't duplicate", st == 200 and len(titled("Girl")) == 1, r)
 
 # phishing: flagged, links disabled, never read by the model, nothing in the calendar
-phish = next(m for m in a.req("GET", "/api/messages?folder=inbox&limit=100")[1]["messages"]
-             if m["subject"].startswith("Re: Invoice"))
+junk_id = next(f["id"] for acc in a.req("GET", "/api/folders")[1] for f in acc["folders"] if f["special"] == "junk")
+in_junk = [m for m in a.req("GET", f"/api/messages?folder={junk_id}&limit=100")[1]["messages"]
+           if m["subject"].startswith("Re: Invoice")]
+check("phishing moved to Junk by the spam filter", bool(in_junk))
+phish = next(iter(in_junk), None) or next(m for m in a.req("GET", "/api/messages?folder=inbox&limit=100")[1]["messages"]
+                                         if m["subject"].startswith("Re: Invoice"))
 check("phishing flagged as suspicious", phish["suspicious"], phish)
 st, full, _ = a.req("GET", f"/api/messages/{phish['id']}")
 check("reasons given", len(full.get("risk_reasons", [])) >= 3, full.get("risk_reasons"))

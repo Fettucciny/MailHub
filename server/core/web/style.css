@@ -377,6 +377,7 @@ select option { background: var(--popup); }
 .scr-under .side.r { justify-content: flex-end; }
 .scr-under.show-l .side.l, .scr-under.show-r .side.r { display: flex; }
 .side.keep { background: #2f8f46; } .side.undo { background: #d9822b; } .side.plain { background: #6b5a73; }
+.side.real { background: #3a74e0; } .side.junk { background: #8a4fe0; }
 .scr-under.armed .side span { font-size: 15px; }
 .scr-card { position: relative; display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; background: #2b1336;
   touch-action: pan-y; user-select: none; cursor: grab; }
@@ -402,6 +403,13 @@ select option { background: var(--popup); }
 .scr-acts .btn { font-size: 12px; padding: 4px 10px; display: inline-flex; align-items: center; justify-content: flex-start; }
 .scr-acts svg, .scr-bulk svg { width: 14px; height: 14px; }
 .btn.keep:hover { background: rgba(70, 167, 88, .25); } .btn.undo:hover { background: rgba(229, 163, 64, .22); }
+/* mail to score: blue = real mail (Inbox), purple = junk; the card's edge shows where the mail is now */
+.scr-card.mail { box-shadow: inset 4px 0 0 var(--scr-tint); }
+.scr-card.mail.real { --scr-tint: #4c8dff; } .scr-card.mail.junk { --scr-tint: #a46cf5; }
+.scr-acts.shown { opacity: 1; }
+.btn.real { color: #8db6ff; } .btn.junk { color: #c9a6ff; }
+.btn.real:hover, .btn.real.on { background: rgba(76, 141, 255, .25); color: #fff; }
+.btn.junk:hover, .btn.junk.on { background: rgba(164, 108, 245, .28); color: #fff; }
 .scr-bulk { display: none; align-items: center; gap: 8px; padding: 8px 12px; margin-bottom: 10px; border-radius: 12px;
   background: var(--popup); border: 1px solid var(--line); position: sticky; top: 0; z-index: 3; }
 .scr-bulk.on { display: flex; } .scr-bulk .spacer { flex: 1; }

@@ -21,7 +21,7 @@ from email.message import EmailMessage
 import imapclient
 from imapclient.exceptions import IMAPClientAbortError, IMAPClientError, LoginError
 
-from . import mime
+from . import mime, risk
 from .msoauth import OAuthError, xoauth2
 from .security import tls_context
 from .providers import PRESETS, SKIP_SPECIAL, SPECIAL_FLAGS, SPECIAL_NAMES, skipped_path
@@ -421,9 +421,11 @@ class AccountWorker(threading.Thread):
         if not ids:
             return
         marks = ",".join("?" * len(ids))
+        # suspicious mail (risk.py) is never announced: the user got a push for a fake Robinhood mail (2026-12-16)
         fresh = self.db.q(f"SELECT m.id, m.from_name, m.from_addr, m.subject FROM messages m JOIN folders f ON "
                           f"f.id=m.folder_id WHERE m.id IN ({marks}) AND m.seen=0 AND f.special='inbox' AND m.date>? "
-                          f"ORDER BY m.date DESC", (*ids, time.time() - 86400))
+                          f"AND (m.risk IS NULL OR m.risk<?) ORDER BY m.date DESC",
+                          (*ids, time.time() - 86400, risk.SUSPICIOUS))
         if fresh:
             self.app.hub.publish(self.acct["user_id"], {
                 "type": "new", "account_id": self.account_id, "count": len(fresh),

@@ -145,8 +145,10 @@ struct CalendarRange: Codable {
 // ---------------------------------------------------------------- screening
 struct ScreeningItem: Codable, Identifiable, Hashable {
     let key: String
-    let kind: String          // spam | calendar | trial
+    let kind: String          // mail | calendar
     let action: String?
+    var place: String?        // mail: inbox | junk, where it is now (blue | purple)
+    var choice: String?       // mail: real | junk once scored
     let when: Double?
     let title: String
     let from: String
@@ -154,7 +156,7 @@ struct ScreeningItem: Codable, Identifiable, Hashable {
     let reason: String
     let messageId: Int?
     let start: Double?
-    var state: String         // open | kept | reverted
+    var state: String         // open | done (mail) | kept | reverted (calendar)
     let keepLabel: String
     let revertLabel: String
     let canReopen: Bool?
