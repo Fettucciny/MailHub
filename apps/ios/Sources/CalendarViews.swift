@@ -154,12 +154,12 @@ struct CalendarRoot: View {
 
     private var title: String {
         switch mode {
-        case .month: selected.formatted(.dateTime.month(.wide).year())
+        case .month: return selected.formatted(.dateTime.month(.wide).year())
         case .week:
             let w = cal.dateInterval(of: .weekOfYear, for: selected)!
             return w.start.formatted(.dateTime.month(.abbreviated).day()) + " – " +
                 cal.date(byAdding: .day, value: 6, to: w.start)!.formatted(.dateTime.month(.abbreviated).day())
-        case .day: selected.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+        case .day: return selected.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
         }
     }
 
