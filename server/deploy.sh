@@ -21,6 +21,14 @@ build_test() {
   echo "test image built"
 }
 
+# iPhone pushes: the team's APNs key, shared with DeskWidget's relay (read-only), and its key id / team id in
+# $APPDATA/apns.env (MAILHUB_APNS_KEY_ID=…, MAILHUB_APNS_TEAM_ID=…), kept on the server, not in this repo.
+APNS_KEY_DIR=/mnt/user/appdata/deskwidget-relay/secrets
+APNS=()
+if [ -f "$APPDATA/apns.env" ] && [ -f "$APNS_KEY_DIR/apns.p8" ]; then
+  APNS=(--env-file "$APPDATA/apns.env" -v "$APNS_KEY_DIR:/apns:ro")
+fi
+
 deploy_server() {
   mkdir -p "$APPDATA/server"
   chown 99:100 "$APPDATA/server"
@@ -31,7 +39,7 @@ deploy_server() {
     -l net.unraid.docker.icon=$ICONS/mailhub.png -l net.unraid.docker.webui='http://[IP]:[PORT:8793]/' \
     -e MAILHUB_EMBED_URL=http://172.17.0.1:8794 -e MAILHUB_BRIDGE_URL=http://172.17.0.1:8790 \
     -e MAILHUB_LLM_URL=http://172.17.0.1:8796 \
-    -p 8793:8080/tcp -v "$APPDATA/server:/data:rw" -v "$APPDATA/bridge:/bridge:ro" \
+    -p 8793:8080/tcp -v "$APPDATA/server:/data:rw" -v "$APPDATA/bridge:/bridge:ro" "${APNS[@]}" \
     local/mailhub-server:latest >/dev/null
   echo "MailHub-Server deployed"
 }

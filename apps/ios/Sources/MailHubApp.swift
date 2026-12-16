@@ -37,17 +37,34 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 task.setTaskCompleted(success: false)
             }
         }
+        if AppModel.shared.server != nil { Task { @MainActor in Push.start() } }
         return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Task { @MainActor in Push.didRegister(deviceToken) }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        // no push (e.g. a simulator): background refresh still checks now and then
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound, .badge])
+        // While the app is open, the page already shows new mail (and posts its own notification); a server
+        // push arriving at the same moment would be a second banner for the same mail.
+        if notification.request.content.userInfo["ids"] != nil {
+            completionHandler([.badge])
+        } else {
+            completionHandler([.banner, .sound, .badge])
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if let id = response.notification.request.content.userInfo["message"] as? Int {
+        let info = response.notification.request.content.userInfo
+        let ids = (info["ids"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+        if let id = (info["message"] as? NSNumber)?.intValue ?? (ids.count == 1 ? ids[0] : nil) {
             DispatchQueue.main.async { AppModel.shared.openMessage(id) }
         }
         completionHandler()
@@ -75,6 +92,10 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(url.absoluteString, forKey: "server")
         server = url
         choosingServer = false
+        Task { @MainActor in
+            Push.start()
+            await Push.sync()
+        }
     }
 
     func openMessage(_ id: Int) {
@@ -84,6 +105,7 @@ final class AppModel: ObservableObject {
 
     func becameActive() {
         NotificationCenter.default.post(name: .mailHubBecameActive, object: nil)
+        if server != nil { Task { @MainActor in await Push.sync() } }
     }
 }
 

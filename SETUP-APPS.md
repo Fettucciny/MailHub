@@ -8,8 +8,8 @@ badge and (on the computers) a tray icon. On first start they ask which server t
 The apps are built on GitHub's machines (this PC can't build Mac or iPhone apps):
 https://github.com/Fettucciny/MailHub → **Actions → apps** (it runs by itself when the app code
 changes, or **Run workflow**). When it finishes, download the files under **Artifacts**:
-`MailHub-Windows`, `MailHub-macOS`, `MailHub-iOS`. The latest ones are also in the `dist` folder
-next to this file.
+`MailHub-Windows`, `MailHub-macOS`. The latest ones are also in the `dist` folder next to this file.
+The iPhone app goes to TestFlight instead (below).
 
 ## Windows
 
@@ -27,21 +27,23 @@ Open the `.dmg` and drag MailHub to Applications. The first time, macOS says it 
 app for malware (it isn't notarized): **System Settings → Privacy & Security → Open Anyway**.
 Notifications: allow them when asked. The dock icon shows the unread count.
 
-## iPhone / iPad (Sideloadly)
+## iPhone / iPad (TestFlight)
 
-1. Install Sideloadly on this PC (https://sideloadly.io) and connect the iPhone with a cable
-   (trust the computer on the phone).
-2. Drag `MailHub-unsigned.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
-   Sideloadly signs the app with your Apple ID; it uses one of the 3 app slots a free Apple ID has.
-3. On the phone: **Settings → General → VPN & Device Management** → your Apple ID → **Trust**.
-   On iOS 16+, also turn on **Settings → Privacy & Security → Developer Mode** (the phone restarts).
-4. Open MailHub, choose the server, sign in, and allow notifications. Until `mail.<your-domain>` is set up
-   (`SETUP-CLOUDFLARE.md`), choose **Home network only**: the app then works only on the home Wi-Fi.
+The iPhone app is signed with the household's Apple developer team and delivered through **TestFlight**
+(built and uploaded by GitHub Actions, `.github/workflows/ios.yml`, whenever the app's own code changes).
 
-Limits of a free Apple ID:
-- The app stops opening after **7 days** unless it's re-signed. In Sideloadly, enable
-  **auto-refresh** (the PC must be on and the phone on the same Wi-Fi) or re-sign by hand.
-  A paid Apple Developer account ($99/year) makes it 1 year, and allows real push notifications.
-- **No push notifications.** The app checks for new mail when iOS lets it run in the background
-  (iOS decides how often: from every ~15 minutes to a few times a day, more often for apps you
-  open a lot), and live while it's open.
+1. Install **TestFlight** from the App Store. In App Store Connect → MailHub → TestFlight, add yourself (and
+   household members) under **Internal Testing**; each gets an invitation email, or open TestFlight → MailHub.
+2. Install MailHub from TestFlight and turn on **Automatic Updates** there.
+3. Open MailHub, choose the server and sign in. Allow notifications when asked. Until `mail.<your-domain>` is
+   set up (`SETUP-CLOUDFLARE.md`), choose **Home network only**: the app then works only on the home Wi-Fi.
+
+Notifications are real pushes from the MailHub server (Apple's push service): a new mail in your inbox, after
+the spam filter, pings the phone within seconds, whether the app is open or not, and the badge shows your unread
+inbox count. The push itself only says "New mail"; the phone asks your MailHub server for the sender and subject
+before showing it, so they never pass through Apple. Away from home, before `mail.<your-domain>` works, the phone
+can't reach the server and shows just "New mail". Signing out of MailHub on the phone stops its notifications.
+
+A TestFlight build works for 90 days; a newer one arrives by itself whenever the app changes. To get a fresh
+one without a change, run **Actions → ios → Run workflow**. Changes to MailHub's screens need no new build:
+the app shows the server's MailHub.

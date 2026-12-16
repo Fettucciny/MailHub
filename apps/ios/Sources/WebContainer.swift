@@ -30,7 +30,14 @@ struct WebContainer: UIViewRepresentable {
         web.scrollView.refreshControl = refresh
         context.coordinator.web = web
         AppModel.shared.webView = web
-        web.load(URLRequest(url: server))
+        // opened from a notification before the page existed: go straight to that message
+        if let id = AppModel.shared.pendingMessage, var comps = URLComponents(url: server, resolvingAgainstBaseURL: false) {
+            comps.fragment = "m=\(id)"
+            AppModel.shared.pendingMessage = nil
+            web.load(URLRequest(url: comps.url ?? server))
+        } else {
+            web.load(URLRequest(url: server))
+        }
         return web
     }
 
@@ -46,7 +53,10 @@ struct WebContainer: UIViewRepresentable {
             self.server = server
             super.init()
             observers.append(NotificationCenter.default.addObserver(forName: .mailHubOpenMessage, object: nil, queue: .main) { [weak self] n in
-                if let id = n.object as? Int { self?.web?.evaluateJavaScript("location.hash = 'm=\(id)'") }
+                if let id = n.object as? Int, let web = self?.web {
+                    AppModel.shared.pendingMessage = nil
+                    web.evaluateJavaScript("location.hash = 'm=\(id)'")
+                }
             })
             observers.append(NotificationCenter.default.addObserver(forName: .mailHubBecameActive, object: nil, queue: .main) { [weak self] _ in
                 self?.web?.evaluateJavaScript("window.dispatchEvent(new Event('mailhub-resume'))")
@@ -122,6 +132,10 @@ struct WebContainer: UIViewRepresentable {
                 if isOurs(url) { webView.load(action.request) } else { UIApplication.shared.open(url) }
             }
             return nil
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            Task { @MainActor in await Push.sync() }  // a sign-in or sign-out changes the session cookie
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

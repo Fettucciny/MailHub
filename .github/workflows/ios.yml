@@ -1,0 +1,122 @@
+name: ios
+
+# The iPhone app: every push to main that changes apps/ios is built, signed and uploaded to TestFlight. The phone
+# then installs it by itself (TestFlight → MailHub → Automatic Updates). The GUI inside comes from the server, so
+# GUI changes need only a server deploy; this runs for the app's own code (push, notifications, share sheet).
+# Signing material is in repository secrets (never in this public repo):
+#   DIST_P12_BASE64, DIST_P12_PASSWORD   the team's Apple Distribution certificate (expires 2027-12-04)
+#   APPSTORE_PROFILE_BASE64              "MailHub App Store" profile (com.fettucciny.mailhub)
+#   NOTIFY_PROFILE_BASE64                "MailHub Notify App Store" profile (com.fettucciny.mailhub.notify)
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8  App Store Connect API key (upload)
+# After a capability change, remake the profile and its secret.
+
+on:
+  push:
+    branches: [main]
+    paths: [apps/ios/**, .github/workflows/ios.yml]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    runs-on: xcode-27   # GitHub image with Xcode 27 (as in DeskWidgetCompanion)
+    timeout-minutes: 40
+    defaults: { run: { working-directory: apps/ios } }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Install signing certificate, profiles and API key
+        env:
+          P12: ${{ secrets.DIST_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DIST_P12_PASSWORD }}
+          PROFILE: ${{ secrets.APPSTORE_PROFILE_BASE64 }}
+          NOTIFY_PROFILE: ${{ secrets.NOTIFY_PROFILE_BASE64 }}
+          ASC_KEY: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          KEYCHAIN=$RUNNER_TEMP/signing.keychain-db
+          KC_PASS=$(uuidgen)
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security import "$RUNNER_TEMP/dist.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/dist.p12"
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          install_profile() {   # $1 = base64 profile, $2 = env var for its UUID
+            echo "$1" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+            UUID=$(security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" | plutil -extract UUID raw -)
+            cp "$RUNNER_TEMP/profile.mobileprovision" ~/Library/MobileDevice/Provisioning\ Profiles/$UUID.mobileprovision
+            echo "$2=$UUID" >> "$GITHUB_ENV"
+          }
+          install_profile "$PROFILE" PROFILE_UUID
+          install_profile "$NOTIFY_PROFILE" NOTIFY_PROFILE_UUID
+          mkdir -p ~/private_keys
+          echo "$ASC_KEY" > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+
+      - name: Archive
+        run: |
+          set -o pipefail
+          BUILD=$((GITHUB_RUN_NUMBER + 1))
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          xcodebuild archive \
+            -project MailHub.xcodeproj -scheme MailHub -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/MailHub.xcarchive \
+            DEVELOPMENT_TEAM=743LM73KKN \
+            MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$BUILD \
+            | tee archive.log | grep -E "error:|warning: .*(deprecated|Sendable|isolated)|ARCHIVE (SUCCEEDED|FAILED)" || true
+          test -d build/MailHub.xcarchive || { grep -E "error:" archive.log | sort -u | head -40; exit 1; }
+
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          cat > ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>743LM73KKN</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key><dict>
+              <key>com.fettucciny.mailhub</key><string>${PROFILE_UUID}</string>
+              <key>com.fettucciny.mailhub.notify</key><string>${NOTIFY_PROFILE_UUID}</string>
+            </dict>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath build/MailHub.xcarchive \
+            -exportOptionsPlist ExportOptions.plist -exportPath build/export \
+            -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            -allowProvisioningUpdates
+          echo "::notice::Uploaded MailHub 1.0 ($BUILD) to TestFlight"
+
+      - name: Clean up
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -rf ~/private_keys

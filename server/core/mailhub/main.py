@@ -32,6 +32,7 @@ from .caldav import ICLOUD, CalDAV, CalDAVError
 from .calview import CalendarView
 from .contacts import Contacts
 from .relay import Offline, Relay
+from .push import Pusher
 from .events import CalendarAgent, Suspicious, Unavailable
 from .tb_sync import Bridge, BridgeDown, BridgeError, ThunderbirdWorker
 
@@ -49,8 +50,14 @@ class Hub:
     def __init__(self):
         self.loop: asyncio.AbstractEventLoop | None = None
         self.subs: dict[int, set[web.WebSocketResponse]] = {}
+        self.listeners: list = []  # called with (user_id, event) on the publishing thread (push.Pusher)
 
     def publish(self, user_id: int, event: dict) -> None:
+        for fn in self.listeners:
+            try:
+                fn(user_id, event)
+            except Exception:  # noqa: BLE001
+                log.exception("event listener failed")
         if self.loop is None:
             return
         self.loop.call_soon_threadsafe(self._send, user_id, json.dumps(event, ensure_ascii=False))
@@ -76,6 +83,8 @@ class MailHub:
         self.calview = CalendarView(self)
         self.contacts = Contacts(self.db)
         self.relay = Relay()
+        self.pusher = Pusher(self.db)
+        self.hub.listeners.append(self.pusher.on_event)
         self.ms_flows: dict[str, dict] = {}
         self.parsed: OrderedDict[int, mime.Parsed] = OrderedDict()
         self._plock = threading.Lock()
@@ -1024,6 +1033,55 @@ async def contacts_search(request):
     hub: MailHub = request.app["hub"]
     u = user_of(request)
     return web.json_response({"people": await asyncio.to_thread(hub.contacts.search, u["id"], request.query.get("q", ""))})
+
+
+# ---------------------------------------------------------------------- iPhone push (push.py)
+@routes.post("/api/push/register")
+async def push_register(request):
+    """The iPhone app's APNs device token; pushes go to it while this sign-in lasts."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    hub.pusher.register(u["id"], str(b.get("token") or ""), str(b.get("environment") or "production"),
+                        request.get("session"))
+    return web.json_response({"ok": True, "enabled": hub.pusher.apns.enabled})
+
+
+@routes.post("/api/push/unregister")
+async def push_unregister(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    b = await request.json()
+    hub.pusher.unregister(u["id"], token=str(b.get("token") or "") or None, session=request.get("session"))
+    return web.json_response({"ok": True})
+
+
+@routes.get("/api/push/summary")
+async def push_summary(request):
+    """For the app's notification extension: sender and subject of ?ids= (the user's own messages only)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    ids = [int(x) for x in request.query.get("ids", "").split(",") if x.strip().isdigit()][:5]
+    items = []
+    if ids:
+        marks = ",".join("?" * len(ids))
+        rows = hub.db.q(f"SELECT m.id, m.from_name, m.from_addr, m.subject, m.snippet FROM messages m "
+                        f"JOIN accounts a ON a.id=m.account_id WHERE a.user_id=? AND m.id IN ({marks}) "
+                        f"ORDER BY m.date DESC", (u["id"], *ids))
+        items = [{"id": r["id"], "from": r["from_name"] or r["from_addr"] or "", "subject": r["subject"] or "",
+                  "snippet": (r["snippet"] or "")[:160]} for r in rows]
+    return web.json_response({"items": items, "unread": hub.pusher.unread(u["id"])})
+
+
+@routes.get("/api/push/test-sent")
+async def push_test_sent(request):
+    """TEST instance only (MAILHUB_APNS_MEMORY=1): the pushes recorded instead of sent."""
+    hub: MailHub = request.app["hub"]
+    user_of(request)
+    if not hub.pusher.apns.memory:
+        raise web.HTTPNotFound()
+    await asyncio.to_thread(hub.pusher.drain)
+    return web.json_response({"sent": hub.pusher.apns.sent})
 
 
 # ---------------------------------------------------------------------- Outlook on the user's PC, relayed (relay.py)

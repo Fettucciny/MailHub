@@ -26,9 +26,10 @@ Browser · MailHub for Windows · MailHub for macOS · MailHub for iPhone/iPad
 - [x] Calendar (week/day view of your iCloud calendars, new events), Send later, address suggestions,
       each account's inbox with its unread count
 - [x] Illinois directory names and colleagues' availability, through Outlook on your PC (DeskWidget)
-- [x] Apps: Windows and macOS (Tauri), iPhone/iPad (Swift); built by GitHub Actions
+- [x] Apps: Windows and macOS (Tauri), iPhone/iPad (Swift, through TestFlight); built by GitHub Actions
       (https://github.com/Fettucciny/MailHub → Actions → apps). Windows app installed on the PC
-- [ ] iPhone app installed with Sideloadly; reliable notifications on the iPhone (`HANDOFF.md` §7)
+- [x] iPhone notifications pushed by the server (private: sender and subject are fetched by the phone)
+- [ ] iPhone app installed from TestFlight and checked on the phone (`HANDOFF.md` §7)
 - [x] Microsoft sign-in registration (`SETUP-MICROSOFT.md`); Illinois goes through Thunderbird on the server
 - [ ] `mail.<your-domain>` in the Cloudflare tunnel (you: `SETUP-CLOUDFLARE.md`)
 - [x] DeskWidget reads mail from MailHub instead of Outlook

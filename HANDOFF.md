@@ -1,6 +1,6 @@
 # MailHub: handoff for the next session
 
-Updated 2026-12-15. Read this, `PLAN.md` and `README.md` first. **Working on the iPhone app? Start at §7.**
+Updated 2026-12-16. Read this, `PLAN.md` and `README.md` first. **Working on the iPhone app? Start at §7.**
 
 ## 1. What the user wants
 
@@ -11,8 +11,7 @@ Updated 2026-12-15. Read this, `PLAN.md` and `README.md` first. **Working on the
 - A **spam filter better than Gmail/Outlook's** (they misfile real mail), running on the server's
   GPU, acting **automatically** (user's choice) with Undo.
 - **Web GUI + apps for Windows, macOS and iOS**. No Mac: mac/iOS builds run on GitHub Actions.
-  iOS is sideloaded with **Sideloadly** on a free Apple ID (one slot left); a paid developer account
-  only if needed later.
+  iOS goes through **TestFlight** on the user's paid developer team (since 2026-12-15; see §7).
 - Standing preferences: mail must look **exactly as designed** (don't strip elements); ask before
   anything irreversible or that restarts things they use; never send test mail from real accounts.
 - The user follows progress from another device: never block on a UI tool that may wait for a
@@ -28,8 +27,8 @@ Updated 2026-12-15. Read this, `PLAN.md` and `README.md` first. **Working on the
 | `Assistant` | `local/llama-server:b13024` (llama.cpp `server-cuda`, re-tagged so Unraid's auto-update can't swap it), `172.17.0.1:8796`, GPU, models `/mnt/cache/appdata/assistant/models`, CUDA kernel cache `…/assistant/cache` | The household model, **always loaded** (user's plan 2026-12-06: one resident model for MailHub, Home Assistant and future uses). **Qwen3.5-4B Q4_K_M** (Apache-2.0), 2 slots × 8192 tokens, q8 KV, thinking off, ~3.2 GB VRAM, ~85 tok/s. OpenAI API `/v1/chat/completions` (model name `assistant`). Restart ~2.4 s to first answer (kernels cached; a new image compiles them once, ~75 s). Deploy target `assistant` (full notes: `Unraid/ASSISTANT.md` in the Tools folder) |
 | Thunderbird + bridge | `MailHub-Thunderbird` (**https**://…:5800, web login `mailhub`, password set by the user with `webauth-user`), `MailHub-Bridge` (API `172.17.0.1:8790`, add-on link `172.17.0.1:8791`) | **Illinois blocks MailHub's own app (admin approval), allows Thunderbird.** MailHub reads such accounts through the bridge: account kind `thunderbird` (`tb_sync.py`). Deploy targets `thunderbird` (recreates the container) and `bridge` (add-on; restarts Thunderbird when it changed: don't while the user is signing in there) |
 | Desktop apps | `apps/desktop` (Tauri 2) | Loads the server's web GUI; tray, notifications, badge; capability `remote.urls` lists the allowed server URLs |
-| iOS app | `apps/ios` (SwiftUI + WKWebView, XcodeGen) | Unsigned build in CI → Sideloadly. JS bridge `webkit.messageHandlers.mailhub`; background refresh with the session cookie as Bearer |
-| Builds | `.github/workflows/apps.yml` | Public repo github.com/Fettucciny/MailHub; runs on pushes under `apps/` or by hand. Last run 2026-12-03 (all three green) |
+| iOS app | `apps/ios` (SwiftUI + WKWebView + notification extension, XcodeGen) | Signed in CI → TestFlight (`ios.yml`). Pushes from the server (`push.py`, §7) |
+| Builds | `.github/workflows/apps.yml` (Windows, macOS), `ios.yml` (TestFlight) | Public repo github.com/Fettucciny/MailHub; run on pushes under `apps/desktop` / `apps/ios` or by hand |
 
 Ollama on the server has `OLLAMA_MAX_LOADED_MODELS=1` and serves CortEX's Sakura translator (one slot since
 2026-12-06), so MailHub doesn't use it (it would evict their model). GPU budget (8 GB): Assistant 3.2 GB +
@@ -250,38 +249,49 @@ Outlook.com/Hotmail (Microsoft sign-in), Illinois through Thunderbird; all `ok`.
   classic's junk filter to *No Automatic Filtering* (it re-junked a rescued mail), Gmail's "Show in IMAP" for Spam.
 - **Not done:** drafts aren't saved to the server; no web push yet.
 
-## 7. Next: the iPhone app (moved to its own session 2026-12-15)
+## 7. The iPhone app (TestFlight + server push, 2026-12-15)
 
-What exists (`apps/ios`, ~460 lines of Swift, XcodeGen `project.yml`, iOS 16+, bundle `com.fettucciny.mailhub`):
+Decided 2026-12-15: the user has a paid developer team (743LM73KKN, also used by DeskWidgetCompanion and HomeHub),
+so the app moved off Sideloadly: **TestFlight** builds and **APNs pushes from the server**, private (the push carries
+no sender or subject).
 
-- `MailHubApp.swift`: the app, the server choice (home `http://192.168.50.10:8793` or `https://mail.<your-domain>`),
-  notification permission, `scenePhase` → `Refresh.schedule()` / `becameActive()`.
-- `WebContainer.swift`: WKWebView on the server's GUI, pull to refresh, links to Safari, attachments through the
-  share sheet. The page sees `window.MailHubNative = {platform: 'ios'}` and posts to
-  `webkit.messageHandlers.mailhub`: `notify {title, body, message}`, `badge {count}`, `open {url}`,
-  `changeServer`, `askNotifications` (the GUI's `native` object at the top of `web/app.js`). The app sends the
-  page `mailhub-resume` when it comes back, which now also checks for a new build (§2).
-- `Refresh.swift`: `BGAppRefreshTask` (`com.fettucciny.mailhub.refresh`, earliest 15 min): reads the session token
-  and calls `GET /api/messages?folder=unread&limit=20` and `GET /api/folders` with `Authorization: Bearer`,
-  then posts local notifications for new ids and sets the badge. Keep those two endpoints' fields
-  (`id, from_name, from, subject`; `folders[].special, unread`) if the API changes.
-- Built unsigned on GitHub's macOS runner (`apps.yml` job `ios`: xcodegen → xcodebuild without signing → zip
-  `MailHub-unsigned.ipa`), signed on the PC by Sideloadly with the user's free Apple ID (one free app slot left).
+- `apps/ios` (XcodeGen, iOS 16+): app `com.fettucciny.mailhub` (Push + App Group) and the Notification Service
+  Extension `com.fettucciny.mailhub.notify` (App Group), sharing `group.com.fettucciny.mailhub`
+  (`Shared/SharedStore.swift`: server address + the `mh_session` token, used as Bearer).
+  - `Sources/MailHubApp.swift`: the app and server choice (home `http://192.168.50.10:8793` or
+    `https://mail.<your-domain>`); foreground pushes are shown as badge only (the page notifies by itself).
+  - `Sources/Push.swift`: asks for notification permission, registers with Apple, and on launch / becoming active /
+    every page load copies the session cookie to the App Group and `POST /api/push/register {token, environment}`
+    when server, token or session changed.
+  - `Sources/WebContainer.swift`: the WKWebView on the server's GUI (bridge `webkit.messageHandlers.mailhub`:
+    `notify`, `badge`, `open`, `changeServer`, `askNotifications`; `window.MailHubNative = {platform: 'ios'}`;
+    sends `mailhub-resume`). A notification tapped before the page exists opens `#m=<id>` directly.
+  - `Notify/NotificationService.swift`: rewrites "New mail" with sender and subject from `GET /api/push/summary?ids=`.
+  - `Sources/Refresh.swift`: `BGAppRefreshTask` fallback; with pushes active it only keeps the badge.
+- CI: `.github/workflows/ios.yml` (runner `xcode-27`, as in the Companion) signs with the team's distribution
+  certificate and the profiles "MailHub App Store" / "MailHub Notify App Store" (repo secrets, listed in the file;
+  set 2026-12-16 from `~/.homehub` and the profiles the user downloaded) and uploads to TestFlight on pushes that
+  touch `apps/ios`. App Store Connect app "MailHub", SKU `mailhub`. Profiles expire 2027-12-04 with the certificate.
+- Server: `push.py` `Pusher` listens to `Hub.publish`: a `new` event (inbox mail after the spam check, the same
+  one the GUI notifies on) → alert push `{"aps": {"alert": {"title": "MailHub", "body": "New mail"}, "badge": n,
+  "mutable-content": 1, "thread-id": "mail"}, "ids": [...], "count": n}`; `folder` events → a badge-only push
+  (priority 5, at most every 20 s) when the unread inbox count changed. Devices in `push_devices`, tied to the
+  session that registered them (sign-out, password change or removing the user ends the pushes). Tokens Apple
+  calls gone are dropped. APNs key: the team key in `/mnt/user/appdata/deskwidget-relay/secrets/apns.p8`, mounted
+  read-only at `/apns`; key id / team / topic in `/mnt/user/appdata/mailhub/apns.env` (not in the repo); without
+  them pushes are off (log: "push: no APNs key configured").
+- Tests: `tools/push_test.py` (after `test_reset.sh` + `api_test.py`), 19 checks; the TEST instance runs with
+  `MAILHUB_APNS_MEMORY=1` (pushes recorded, `GET /api/push/test-sent`). Passed 2026-12-16. The Swift code has
+  no local compiler (no Mac): the TestFlight run is its compile check.
 
-State: **never installed on the iPhone**; the last `.ipa` is from 2026-12-03 (the GUI inside comes from the server,
-so it's current anyway). The user still uses the Outlook app on the iPhone because MailHub can't notify reliably.
-
-Open questions / limits to work on:
-- **Notifications.** A free Apple ID gets no APNs, and background refresh runs when iOS likes (15 min to hours).
-  Options: (a) keep the native app + background refresh; (b) a Home Screen web app (manifest exists:
-  `web/manifest.json`) with **Web Push** (iOS 16.4+, needs HTTPS → needs `mail.<your-domain>` first, plus
-  VAPID keys and a push sender in the server); (c) a paid developer account ($99/yr) for APNs and 1-year signing.
-  Ask the user before choosing.
-- **Re-signing every 7 days** (free Apple ID): Sideloadly auto-refresh needs the PC on and the phone on the same Wi-Fi.
-- **Away from home** needs the Cloudflare hostname (§6). The app's *default* server is `https://mail.<your-domain>`
-  (`AppModel.defaultServer`), which doesn't resolve yet: pick *Home network only* until it does.
-- **Phone GUI:** checked only in headless Edge at 520 px (no real iPhone yet): bottom bar, list, reader. Not yet
-  checked on a phone: the Calendar week view (7 columns at 375 px are tight; the day view may be the better
-  default), the compose Availability grid, Send later menu, safe-area insets with the bottom bar.
-- Directory names and Availability come from Outlook on the user's PC (the relay): they work on the iPhone too,
-  but only while DeskWidget runs on the PC.
+Still open:
+- **Install on the phone and check there**: first TestFlight build, permission prompt, a real push (wait for real
+  mail: never send test mail from real accounts), tapping a notification opens the mail, the badge.
+- **Away from home** needs `mail.<your-domain>` in the Cloudflare tunnel (§6); until then the extension can't
+  reach the server outside the home Wi-Fi and the phone shows just "New mail".
+- **Phone GUI** checked only in headless Edge at 520 px: Calendar week view (7 columns at 375 px are tight; the
+  day view may be the better default), compose Availability grid, Send later menu, safe-area insets with the
+  bottom bar.
+- Repo visibility: the user asked (2026-12-15) whether a public repo is a risk; no secrets are in it, but it maps
+  the server for anyone who finds the public hostname. Suggested making it private before `mail.<your-domain>`
+  goes live (Unraid's icons load from the raw GitHub URLs: move them first).

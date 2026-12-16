@@ -3,7 +3,7 @@ import Foundation
 import UserNotifications
 import WebKit
 
-/// Background check for new mail. A free Apple ID can't receive push notifications, so iOS wakes the app
+/// Background check for new mail, the fallback for when server pushes are off. iOS wakes the app
 /// now and then (iOS decides how often, typically every 15 min to a few hours) and we ask the server.
 enum Refresh {
     static let taskID = "com.fettucciny.mailhub.refresh"
@@ -63,6 +63,8 @@ enum Refresh {
             let unread = accounts.flatMap { $0.folders }.filter { $0.special == "inbox" }.reduce(0) { $0 + $1.unread }
             try? await UNUserNotificationCenter.current().setBadgeCount(unread)
 
+            // with server pushes on, new mail is announced by the push; this check only keeps the badge right
+            if await Push.active { return }
             let defaults = UserDefaults.standard
             let newest = page.messages.map(\.id).max() ?? 0
             guard defaults.object(forKey: "lastNotified") != nil else {
