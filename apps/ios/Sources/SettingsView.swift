@@ -160,7 +160,7 @@ struct SettingsView: View {
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
-                                Button { web = nil } label: { Image(systemName: "checkmark") }
+                                Button { web = nil } label: { Label("Done", systemImage: "checkmark") }
                             }
                         }
                 }
@@ -223,10 +223,10 @@ struct PasswordSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                    Button { dismiss() } label: { Label("Cancel", systemImage: "xmark") }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button { Task { await save() } } label: { Image(systemName: "checkmark") }
+                    Button { Task { await save() } } label: { Label("Save", systemImage: "checkmark") }
                         .buttonStyle(.glassProminent)
                         .disabled(saving || old.isEmpty || new.count < 8 || new != again)
                 }

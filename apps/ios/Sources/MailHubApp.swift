@@ -185,46 +185,17 @@ struct RootView: View {
     }
 }
 
-/// The tabs. On flat iPhones and the iPhone Duo's outer screen: a TabView, which on iOS 26 draws Liquid Glass tabs
-/// by itself and shrinks them while you scroll down. On the Duo's inner screen: a side bar on the right
-/// (`ScreenLayout.swift`). Folding or unfolding switches between the two.
+/// The tabs, the same TabView on every screen. On the iPhone Duo's inner screen the system (iOS 27.1 SDK) moves the
+/// tab bar and every toolbar button into the bar reserved on the right edge below the camera, by itself: so every
+/// menu item in this app is a standard toolbar item with an icon and a title (a `Label`), and none is hand-drawn.
+/// Unfolding adds a small flourish (`ScreenLayout.swift`): the page opens out a little and a light runs from the crease.
 struct MainTabs: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var screen: ScreenKind?
-    @State private var unfolds = 0   // counts unfolds, to start the crease light
+    @State private var unfolds = 0   // counts unfolds, to start the animation
 
     var body: some View {
-        ZStack {
-            switch screen {
-            case .foldInner:
-                SideBarTabs()
-                    .transition(reduceMotion ? .opacity : .unfoldIn)
-            case .phone:
-                tabBar
-                    .transition(reduceMotion ? .opacity : .foldIn)
-            case nil:
-                Theme.silk.ignoresSafeArea()   // the first layout pass, before the size is known
-            }
-        }
-        .overlay { if !reduceMotion { CreaseLight(trigger: unfolds) } }
-        .background {
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { screen = ScreenKind.of(geo.size) }   // at launch: no animation
-                    .onChange(of: geo.size) { _, size in
-                        let kind = ScreenKind.of(size)
-                        guard kind != screen else { return }
-                        if kind == .foldInner { unfolds += 1 }
-                        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.55, bounce: 0.16)) {
-                            screen = kind
-                        }
-                    }
-            }
-        }
-    }
-
-    private var tabBar: some View {
         TabView(selection: $model.tab) {
             Tab("Mail", systemImage: "envelope", value: AppTab.mail) {
                 MailRoot()
@@ -241,5 +212,18 @@ struct MainTabs: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .unfoldEffect(trigger: unfolds, enabled: !reduceMotion)
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { screen = ScreenKind.of(geo.size) }   // at launch: no animation
+                    .onChange(of: geo.size) { _, size in
+                        let kind = ScreenKind.of(size)
+                        guard kind != screen else { return }
+                        if kind == .foldInner && screen != nil { unfolds += 1 }
+                        screen = kind
+                    }
+            }
+        }
     }
 }

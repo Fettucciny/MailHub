@@ -61,7 +61,7 @@ struct SignatureEditor: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button { Task { await save() } } label: {
-                    if saving { ProgressView() } else { Image(systemName: "checkmark") }
+                    if saving { ProgressView() } else { Label("Save", systemImage: "checkmark") }
                 }
                 .disabled(saving || text == Signature.text(account.signature))
             }

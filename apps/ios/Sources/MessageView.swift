@@ -68,10 +68,10 @@ struct MessageView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .bottomBar) {
-                Button { Task { await act("archive", leave: true) } } label: { Image(systemName: "archivebox") }
-                Button { Task { await act("delete", leave: true) } } label: { Image(systemName: "trash") }
+                Button { Task { await act("archive", leave: true) } } label: { Label("Archive", systemImage: "archivebox") }
+                Button { Task { await act("delete", leave: true) } } label: { Label("Delete", systemImage: "trash") }
                 Button { Task { await toggleFlag() } } label: {
-                    Image(systemName: detail?.flagged == true ? "flag.fill" : "flag")
+                    Label(detail?.flagged == true ? "Unflag" : "Flag", systemImage: detail?.flagged == true ? "flag.fill" : "flag")
                         .contentTransition(.symbolEffect(.replace))
                 }
                 Menu {
@@ -80,14 +80,14 @@ struct MessageView: View {
                         detail?.folderSpecial == "junk" ? Label("Not junk", systemImage: "tray.and.arrow.up")
                                                         : Label("Move to Junk", systemImage: "xmark.bin")
                     }
-                } label: { Image(systemName: "ellipsis.circle") }
+                } label: { Label("More", systemImage: "ellipsis.circle") }
                 Spacer()
                 Menu {
                     Button { compose = .reply(id, all: false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
                     Button { compose = .reply(id, all: true) } label: { Label("Reply all", systemImage: "arrowshape.turn.up.left.2") }
                     Button { compose = .forward(id) } label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
                 } label: {
-                    Image(systemName: "arrowshape.turn.up.left")
+                    Label("Reply", systemImage: "arrowshape.turn.up.left")
                 } primaryAction: {
                     compose = .reply(id, all: false)
                 }

@@ -334,12 +334,12 @@ struct MessageList: View {
         .toolbar {
             if let onMenu {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button(action: onMenu) { Image(systemName: "sidebar.left") }
+                    Button(action: onMenu) { Label("Mailboxes", systemImage: "sidebar.left") }
                         .accessibilityLabel("Mailboxes")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { composing = true } label: { Image(systemName: "square.and.pencil") }
+                Button { composing = true } label: { Label("New message", systemImage: "square.and.pencil") }
             }
         }
         .sheet(isPresented: $composing) { ComposeView(draft: .new(accountId: mailbox.accountId)) }

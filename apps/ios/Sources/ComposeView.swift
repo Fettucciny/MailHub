@@ -100,11 +100,11 @@ struct ComposeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(role: .cancel) { dismiss() } label: { Image(systemName: "xmark") }
+                    Button(role: .cancel) { dismiss() } label: { Label("Cancel", systemImage: "xmark") }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button { Task { await send() } } label: {
-                        if sending { ProgressView() } else { Image(systemName: "paperplane.fill") }
+                        if sending { ProgressView() } else { Label("Send", systemImage: "paperplane.fill") }
                     }
                     .buttonStyle(.glassProminent)
                     .disabled(sending || to.trimmingCharacters(in: .whitespaces).isEmpty && cc.isEmpty || accountId == nil)

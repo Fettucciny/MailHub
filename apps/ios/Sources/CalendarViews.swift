@@ -116,18 +116,18 @@ struct CalendarRoot: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Today") {
+                    Button {
                         direction = selected < cal.startOfDay(for: .now) ? .trailing : .leading
                         withAnimation(.smooth) { selected = cal.startOfDay(for: .now) }
-                    }
+                    } label: { Label("Today", systemImage: "calendar.badge.clock") }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { step(-1) } label: { Image(systemName: "chevron.left") }
-                    Button { step(1) } label: { Image(systemName: "chevron.right") }
+                    Button { step(-1) } label: { Label("Previous", systemImage: "chevron.left") }
+                    Button { step(1) } label: { Label("Next", systemImage: "chevron.right") }
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { creating = true } label: { Image(systemName: "plus") }
+                    Button { creating = true } label: { Label("New event", systemImage: "plus") }
                         .disabled(!store.connected)
                 }
             }
@@ -528,7 +528,7 @@ struct EventDetail: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                    Button { dismiss() } label: { Label("Close", systemImage: "xmark") }
                 }
             }
             .confirmationDialog(event.recurring == true ? "Delete every occurrence of this event?" : "Delete this event?",
@@ -619,11 +619,11 @@ struct EventEditor: View {
             .onChange(of: start) { old, new in end = end.addingTimeInterval(new.timeIntervalSince(old)) }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                    Button { dismiss() } label: { Label("Close", systemImage: "xmark") }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button { Task { await save() } } label: {
-                        if saving { ProgressView() } else { Image(systemName: "checkmark") }
+                        if saving { ProgressView() } else { Label("Save", systemImage: "checkmark") }
                     }
                     .buttonStyle(.glassProminent)
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || saving)
