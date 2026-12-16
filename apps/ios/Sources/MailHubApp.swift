@@ -80,6 +80,9 @@ final class AppModel: ObservableObject {
     /// Bumped when mail changed (push, live event); lists reload.
     @Published var mailVersion = 0
     @Published var screeningOpen = 0
+    /// The Mail tab's mailbox and open mail: here rather than in the view, so they survive the Duo's fold/unfold.
+    @Published var mailbox = Mailbox.allInboxes
+    @Published var mailPath = NavigationPath()
     private var listener: UUID?
 
     var server: URL? { SharedStore.server }
@@ -112,6 +115,8 @@ final class AppModel: ObservableObject {
         SharedStore.session = nil
         SharedStore.defaults.removeObject(forKey: "registered")
         UNUserNotificationCenter.current().setBadgeCount(0)
+        mailbox = .allInboxes
+        mailPath = NavigationPath()
         withAnimation(.smooth) { signedIn = false }
     }
 
@@ -185,23 +190,35 @@ struct RootView: View {
 /// (`ScreenLayout.swift`). Folding or unfolding switches between the two.
 struct MainTabs: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var screen: ScreenKind?
+    @State private var unfolds = 0   // counts unfolds, to start the crease light
 
     var body: some View {
         ZStack {
             switch screen {
-            case .foldInner: SideBarTabs()
-            case .phone: tabBar
-            case nil: Theme.silk.ignoresSafeArea()   // the first layout pass, before the size is known
+            case .foldInner:
+                SideBarTabs()
+                    .transition(reduceMotion ? .opacity : .unfoldIn)
+            case .phone:
+                tabBar
+                    .transition(reduceMotion ? .opacity : .foldIn)
+            case nil:
+                Theme.silk.ignoresSafeArea()   // the first layout pass, before the size is known
             }
         }
+        .overlay { if !reduceMotion { CreaseLight(trigger: unfolds) } }
         .background {
             GeometryReader { geo in
                 Color.clear
-                    .onAppear { screen = ScreenKind.of(geo.size) }
+                    .onAppear { screen = ScreenKind.of(geo.size) }   // at launch: no animation
                     .onChange(of: geo.size) { _, size in
                         let kind = ScreenKind.of(size)
-                        if kind != screen { screen = kind }
+                        guard kind != screen else { return }
+                        if kind == .foldInner { unfolds += 1 }
+                        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.55, bounce: 0.16)) {
+                            screen = kind
+                        }
                     }
             }
         }

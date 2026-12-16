@@ -63,12 +63,18 @@ struct SideBarTabs: View {
 
 struct SideBar: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false   // false until it has slid in (it appears when the phone is unfolded)
 
     var body: some View {
         GlassEffectContainer {
             VStack(spacing: 4) {
-                ForEach(TabItem.all) { item in
+                ForEach(Array(TabItem.all.enumerated()), id: \.element.id) { i, item in
                     button(item)
+                        .opacity(shown ? 1 : 0)
+                        .offset(x: shown ? 0 : 24)
+                        .animation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.25).delay(0.18 + 0.05 * Double(i)),
+                                   value: shown)
                 }
             }
             .padding(6)
@@ -77,6 +83,9 @@ struct SideBar: View {
         .padding(.leading, 6)
         .padding(.trailing, 8)
         .frame(maxHeight: .infinity)
+        .offset(x: shown || reduceMotion ? 0 : 110)
+        .animation(reduceMotion ? nil : .spring(duration: 0.5, bounce: 0.2).delay(0.08), value: shown)
+        .onAppear { shown = true }
     }
 
     private func button(_ item: TabItem) -> some View {
@@ -116,5 +125,44 @@ struct SideBar: View {
         .accessibilityLabel(item.title)
         .accessibilityValue(waiting)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// ------------------------------------------------------------------ fold / unfold animation
+// Unfolding (outer → inner screen): the page opens out from the middle, a soft light runs out from the crease to
+// both edges, and the side bar slides in from the right with its buttons one after another. Folding (inner →
+// outer): the page settles back and the tab bar returns. With Reduce Motion: a plain cross-fade.
+
+extension AnyTransition {
+    /// the inner screen's layout arriving: opens out from the middle
+    static let unfoldIn = AnyTransition.asymmetric(
+        insertion: .opacity.combined(with: .scale(scale: 0.9, anchor: .center)),
+        removal: .opacity.combined(with: .scale(scale: 0.9, anchor: .center)))
+    /// the flat layout arriving after folding: settles down from slightly larger
+    static let foldIn = AnyTransition.asymmetric(
+        insertion: .opacity.combined(with: .scale(scale: 1.06, anchor: .center)),
+        removal: .opacity.combined(with: .scale(scale: 1.06, anchor: .center)))
+}
+
+/// A soft vertical light at the crease that widens to both edges and fades, each time `trigger` changes.
+struct CreaseLight: View {
+    let trigger: Int
+
+    var body: some View {
+        LinearGradient(colors: [.clear, Theme.ivory.opacity(0.28), Theme.gold.opacity(0.18), .clear],
+                       startPoint: .leading, endPoint: .trailing)
+            .keyframeAnimator(initialValue: CGFloat(1), trigger: trigger) { light, t in
+                light
+                    .scaleEffect(x: max(0.02, t), y: 1, anchor: .center)
+                    .opacity(Double(1 - t))
+            } keyframes: { _ in
+                KeyframeTrack {
+                    MoveKeyframe(0)
+                    CubicKeyframe(1, duration: 0.8)
+                }
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

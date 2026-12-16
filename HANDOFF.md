@@ -272,8 +272,12 @@ no sender or subject).
     (466 × 678 pt) keep the Liquid Glass TabView; the Duo's *inner* screen (7.6", ~626–670 pt on the short side)
     gets the tabs as a Liquid Glass side bar on the right (`SideBarTabs`, all four pages kept alive in a ZStack,
     `safeAreaInset(.trailing)`). `MainTabs` decides by the window's short side ≥ 560 pt on a phone (flat iPhones
-    are ≤ 440), re-checked on every size change, so folding/unfolding switches (the pages reload then). Not yet
-    seen on the phone.
+    are ≤ 440), re-checked on every size change, so folding/unfolding switches. The Mail tab's mailbox and
+    open mail live in `AppModel` (`mailbox`, `mailPath`), so they survive the switch; the other tabs start over.
+    Animation (`AnyTransition.unfoldIn`/`foldIn`, `CreaseLight`, `SideBar` slide-in with staggered buttons): the
+    page opens out from the middle, a light runs from the crease to both edges, the bar slides in from the right;
+    Reduce Motion → cross-fade. Mock-up preview: a private Design canvas, "MailHub on iPhone Duo: unfold preview"
+    (claude.ai artifact). Not yet seen on the phone.
   - `Notify/NotificationService.swift`: rewrites "New mail" with sender and subject from `GET /api/push/summary?ids=`.
   - `Sources/Refresh.swift`: `BGAppRefreshTask` fallback; with pushes active it only keeps the badge.
 - CI: `.github/workflows/ios.yml` (runner `xcode-27`, as in the Companion) signs with the team's distribution

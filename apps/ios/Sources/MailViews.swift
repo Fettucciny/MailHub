@@ -46,12 +46,13 @@ final class MailStore: ObservableObject {
 struct MailRoot: View {
     @EnvironmentObject var model: AppModel
     @StateObject private var store = MailStore()
-    @State private var path = NavigationPath()
-    @State private var current = Mailbox.allInboxes
+    // Kept in the model: folding or unfolding the iPhone Duo rebuilds the tabs, and this keeps your mailbox and open mail.
+    private var current: Mailbox { get { model.mailbox } nonmutating set { model.mailbox = newValue } }
+    private var path: NavigationPath { get { model.mailPath } nonmutating set { model.mailPath = newValue } }
     @State private var sidebar = false
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: $model.mailPath) {
             MessageList(mailbox: current, onMenu: { withAnimation(.spring(duration: 0.35)) { sidebar = true } })
                 .id(current.query)
                 .navigationDestination(for: MessageSummary.self) { MessageView(id: $0.id, summary: $0) }
