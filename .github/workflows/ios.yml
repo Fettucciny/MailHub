@@ -9,6 +9,8 @@ name: ios
 #   NOTIFY_PROFILE_BASE64                "MailHub Notify App Store" profile (com.fettucciny.mailhub.notify)
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8  App Store Connect API key (upload)
 #   MAILHUB_PUBLIC_URL                   the server's public https address (kept out of this public repo)
+#   APP_ICON_KEY                         decrypts apps/ios/private/AppIcon-1024.png.enc (also in Credential Manager:
+#                                        MailHub / ios_icon_key; re-encrypt a new icon with the same key)
 # After a capability change, remake the profile and its secret.
 
 on:
@@ -42,6 +44,19 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate
+
+      - name: Decrypt the app icon
+        # The real icon carries a personal seal, so the repo holds it only encrypted (private/AppIcon-1024.png.enc,
+        # AES-256, key in the APP_ICON_KEY secret). Without the key the placeholder icon is kept.
+        env:
+          ICON_KEY: ${{ secrets.APP_ICON_KEY }}
+        run: |
+          if [ -n "$ICON_KEY" ]; then
+            OPENSSL="$(brew --prefix openssl@3 2>/dev/null)/bin/openssl"; [ -x "$OPENSSL" ] || OPENSSL=openssl
+            "$OPENSSL" enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:ICON_KEY \
+              -in private/AppIcon-1024.png.enc -out Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+            echo "::notice::App icon decrypted"
+          fi
 
       - name: Install signing certificate, profiles and API key
         env:
