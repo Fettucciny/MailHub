@@ -268,7 +268,7 @@ no sender or subject).
   - `Sources/WebContainer.swift`: the WKWebView on the server's GUI (bridge `webkit.messageHandlers.mailhub`:
     `notify`, `badge`, `open`, `changeServer`, `askNotifications`; `window.MailHubNative = {platform: 'ios'}`;
     sends `mailhub-resume`). A notification tapped before the page exists opens `#m=<id>` directly.
-  - iPhone Duo (2026-12-16, the user's phone): the Duo's inner screen has a bar reserved on the right edge below
+  - iPhone Duo (2026-12-16, the user's phone; **design rules: `apps/ios/DESIGN-IPHONE-DUO.md`, follow them**): the Duo's inner screen has a bar reserved on the right edge below
     the camera, and with the **iOS 27.1 SDK** (the `ios` workflow's Xcode reports build 27B52, i.e. 27.1) the system
     moves a standard `TabView`'s tabs and every `NavigationStack` toolbar item into it by itself. So: one `TabView`
     on every screen (no custom bar), and every menu item is a toolbar item with an icon *and* a title
