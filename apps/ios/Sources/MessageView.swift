@@ -222,7 +222,7 @@ struct MailBody: UIViewRepresentable {
         config.websiteDataStore = .default()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.dataDetectorTypes = [.link, .phoneNumber, .address, .calendarEvent]
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = MailWebView(frame: .zero, configuration: config)
         web.overrideUserInterfaceStyle = .light   // mail is drawn as its sender designed it, on white
         web.isOpaque = false
         web.backgroundColor = .clear
@@ -258,6 +258,7 @@ struct MailBody: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            (webView as? MailWebView)?.yieldToBackSwipe()   // the page made its gesture recognizers by now
             Task { @MainActor in self.parent.ready = true }
         }
 
@@ -279,4 +280,34 @@ struct MailBody: UIViewRepresentable {
 
 extension UIViewController {
     var topMost: UIViewController { presentedViewController?.topMost ?? self }
+}
+
+/// The mail's web view, which lets the system's swipe from the left edge (back to the list, with Apple's own
+/// animation) go first. Without this the web view's own gestures (text selection, link presses) can catch a swipe
+/// that starts over the mail, and the page doesn't go back.
+final class MailWebView: WKWebView {
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        yieldToBackSwipe()
+    }
+
+    func yieldToBackSwipe() {
+        guard window != nil, let edge = navigationController?.interactivePopGestureRecognizer else { return }
+        edge.isEnabled = true
+        var views: [UIView] = [self]
+        while let v = views.popLast() {
+            for g in v.gestureRecognizers ?? [] where g !== edge { g.require(toFail: edge) }
+            views += v.subviews
+        }
+    }
+
+    private var navigationController: UINavigationController? {
+        var r: UIResponder? = self
+        while let next = r?.next {
+            if let nav = next as? UINavigationController { return nav }
+            if let vc = next as? UIViewController, let nav = vc.navigationController { return nav }
+            r = next
+        }
+        return nil
+    }
 }
