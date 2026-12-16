@@ -1,6 +1,8 @@
 # MailHub: handoff for the next session
 
 Updated 2026-12-16. Read this, `PLAN.md` and `README.md` first. **Working on the iPhone app? Start at §7.**
+The repo is public: personal details (the real domain, written `<your-domain>` here) are in the untracked
+`PRIVATE.md` next to this file. Keep them out of commits.
 
 ## 1. What the user wants
 
@@ -292,6 +294,10 @@ Still open:
 - **Phone GUI** checked only in headless Edge at 520 px: Calendar week view (7 columns at 375 px are tight; the
   day view may be the better default), compose Availability grid, Send later menu, safe-area insets with the
   bottom bar.
-- Repo visibility: the user asked (2026-12-15) whether a public repo is a risk; no secrets are in it, but it maps
-  the server for anyone who finds the public hostname. Suggested making it private before `mail.<your-domain>`
-  goes live (Unraid's icons load from the raw GitHub URLs: move them first).
+- Repo visibility: **stays public** (the user's choice 2026-12-16: Actions minutes are free only for public
+  repos). Personal details were scrubbed then, history included (rewritten and force-pushed): the domain (now
+  `<your-domain>` in docs; the apps get the address from the secret `MAILHUB_PUBLIC_URL` at build time:
+  `apps/desktop/public-url.mjs`, `MailHubPublicURL` in the iOS Info.plist), the Thunderbird add-on id (now
+  `mailhub-bridge@mailhub.local`; `deploy_bridge` removes the old file), bundle prefix `com.fettucciny`, the
+  Windows user name, and details from real mail in comments and tests. Keep real names, addresses, mail
+  subjects and the domain out of commits; put what a session needs in `PRIVATE.md`.

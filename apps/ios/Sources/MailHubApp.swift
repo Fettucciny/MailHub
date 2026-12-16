@@ -73,7 +73,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
 final class AppModel: ObservableObject {
     static let shared = AppModel()
-    static let defaultServer = "https://mail.<your-domain>"
+    /// The public address (Cloudflare), set at build time from the repository secret MAILHUB_PUBLIC_URL so it
+    /// isn't in the public source; nil in a build without it (then only the home network or a typed address).
+    static let publicServer: String? = {
+        let s = (Bundle.main.object(forInfoDictionaryKey: "MailHubPublicURL") as? String ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        return s.hasPrefix("https://") ? s : nil
+    }()
 
     @Published var server: URL?
     @Published var choosingServer = false
@@ -134,11 +140,16 @@ struct ConnectView: View {
     @State private var busy = false
     @State private var error: String?
 
-    private let options = [
-        ("Anywhere (mail.<your-domain>)", AppModel.defaultServer),
-        ("Home network only (192.168.50.10)", "http://192.168.50.10:8793"),
-        ("Other address", ""),
-    ]
+    private let options: [(String, String)] = {
+        var list: [(String, String)] = []
+        if let pub = AppModel.publicServer {
+            list.append(("Anywhere (\(URL(string: pub)?.host ?? pub))", pub))
+        }
+        list.append(("Home network only (192.168.50.10)", "http://192.168.50.10:8793"))
+        list.append(("Other address", ""))
+        return list
+    }()
+    private var other: Int { options.count - 1 }
 
     var body: some View {
         NavigationStack {
@@ -149,7 +160,7 @@ struct ConnectView: View {
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
-                    if choice == 2 {
+                    if choice == other {
                         TextField("https://…", text: $custom)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -167,14 +178,14 @@ struct ConnectView: View {
             .navigationTitle("MailHub")
             .onAppear {
                 if let s = model.server?.absoluteString {
-                    if let i = options.firstIndex(where: { $0.1 == s }) { choice = i } else { choice = 2; custom = s }
+                    if let i = options.firstIndex(where: { $0.1 == s }) { choice = i } else { choice = other; custom = s }
                 }
             }
         }
     }
 
     private func connect() {
-        let text = choice == 2 ? custom.trimmingCharacters(in: .whitespaces) : options[choice].1
+        let text = choice == other ? custom.trimmingCharacters(in: .whitespaces) : options[choice].1
         guard let url = URL(string: text), url.scheme == "https" || url.scheme == "http", url.host != nil else {
             error = "Enter an address starting with https://"
             return

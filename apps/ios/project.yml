@@ -12,6 +12,7 @@ settings:
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: 743LM73KKN
+    MAILHUB_PUBLIC_URL: ""             # CI passes the repository secret (the public address stays out of the repo)
   configs:
     Debug:
       APS_ENVIRONMENT: development     # push sandbox (a build run from Xcode)
@@ -46,6 +47,7 @@ targets:
         CFBundleDisplayName: MailHub
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        MailHubPublicURL: "$(MAILHUB_PUBLIC_URL)"
         ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UIApplicationSceneManifest:

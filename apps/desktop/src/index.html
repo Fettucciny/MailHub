@@ -26,7 +26,8 @@
   <h1><svg width="26" height="26" viewBox="0 0 100 100"><rect width="100" height="100" rx="22" fill="#1f6feb"/><rect x="20" y="29" width="60" height="42" fill="#fff"/><path d="M20 29 50 52 80 29" fill="none" stroke="#1f6feb" stroke-width="6"/></svg>MailHub</h1>
   <p>Which MailHub server should this app use?</p>
   <div class="opts">
-    <label><input type="radio" name="p" value="https://mail.<your-domain>" checked> Anywhere: mail.<your-domain></label>
+    <!-- public-url.mjs fills in the public address at build time (the repository secret MAILHUB_PUBLIC_URL) -->
+    <label data-public><input type="radio" name="p" value="__MAILHUB_PUBLIC_URL__" checked> Anywhere: __MAILHUB_PUBLIC_HOST__</label>
     <label><input type="radio" name="p" value="http://192.168.50.10:8793"> Home network only: 192.168.50.10</label>
     <label><input type="radio" name="p" value=""> Other address</label>
     <input type="url" id="url" placeholder="https://…" hidden>
@@ -41,7 +42,7 @@
   for (const r of f.p) r.addEventListener("change", () => { urlIn.hidden = r.value !== "" || !r.checked; if (!urlIn.hidden) urlIn.focus(); });
   if (saved) {
     const match = [...f.p].find((r) => r.value === saved);
-    if (match) match.checked = true; else { f.p[2].checked = true; urlIn.hidden = false; urlIn.value = saved; }
+    if (match) match.checked = true; else { f.p[f.p.length - 1].checked = true; urlIn.hidden = false; urlIn.value = saved; }
   }
 
   async function reachable(base) {

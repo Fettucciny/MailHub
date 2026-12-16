@@ -118,6 +118,10 @@ deploy_bridge() {
     restart_tb=1
   fi
   before=$(sha256sum "$XPI" 2>/dev/null || true)
+  # the add-on under an earlier id (renamed 2026-12-16): Thunderbird would load both
+  for old in "$PROFILE"/extensions/mailhub-bridge@*.xpi; do
+    if [ -f "$old" ] && [ "$old" != "$XPI" ]; then rm -f "$old"; restart_tb=1; fi
+  done
   docker build -q -t local/mailhub-bridge:latest "$SRC/bridge" >/dev/null
   docker rm -f MailHub-Bridge >/dev/null 2>&1 || true
   docker run -d --name=MailHub-Bridge "${COMMON[@]}" -e HOST_CONTAINERNAME=MailHub-Bridge \

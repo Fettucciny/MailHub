@@ -8,6 +8,7 @@ name: ios
 #   APPSTORE_PROFILE_BASE64              "MailHub App Store" profile (com.fettucciny.mailhub)
 #   NOTIFY_PROFILE_BASE64                "MailHub Notify App Store" profile (com.fettucciny.mailhub.notify)
 #   ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8  App Store Connect API key (upload)
+#   MAILHUB_PUBLIC_URL                   the server's public https address (kept out of this public repo)
 # After a capability change, remake the profile and its secret.
 
 on:
@@ -74,6 +75,8 @@ jobs:
           echo "$ASC_KEY" > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
 
       - name: Archive
+        env:
+          MAILHUB_PUBLIC_URL: ${{ secrets.MAILHUB_PUBLIC_URL }}
         run: |
           set -o pipefail
           BUILD=$((GITHUB_RUN_NUMBER + 1))
@@ -81,7 +84,7 @@ jobs:
           xcodebuild archive \
             -project MailHub.xcodeproj -scheme MailHub -configuration Release \
             -destination 'generic/platform=iOS' -archivePath build/MailHub.xcarchive \
-            DEVELOPMENT_TEAM=743LM73KKN \
+            DEVELOPMENT_TEAM=743LM73KKN MAILHUB_PUBLIC_URL="$MAILHUB_PUBLIC_URL" \
             MARKETING_VERSION=1.0 CURRENT_PROJECT_VERSION=$BUILD \
             | tee archive.log | grep -E "error:|warning: .*(deprecated|Sendable|isolated)|ARCHIVE (SUCCEEDED|FAILED)" || true
           test -d build/MailHub.xcarchive || { grep -E "error:" archive.log | sort -u | head -40; exit 1; }

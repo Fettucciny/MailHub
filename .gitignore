@@ -13,3 +13,4 @@ apps/ios/build/
 apps/ios/Payload/
 *.ipa
 dist/
+PRIVATE.md
