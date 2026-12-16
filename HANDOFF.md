@@ -127,6 +127,13 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
   re-added), processed ids in `cal_seen`. Assistant unreachable → retry in 10 min. Max 120 model reads/hour.
   Prompt rules added for Qwen3.5 (2026-12-06): a notice to the recipient's own group (组会, 例会, class, team) is
   their event; the time zone after "Email received" is the recipient's, not the event's.
+  **Replies (2026-12-16):** a reply announcing a labmate's defense quoted the group's older meeting mail; the model
+  reported only the quoted meeting (which the new text cancelled) and missed the defense. `split_quoted` now cuts
+  the new text from the quoted mails (Outlook "From:…Sent:" with or without a blank line, "Original Message",
+  "On … wrote:", 发件人, `>`; forwards and replies with < 40 characters of new text stay whole), and the prompt gets
+  the quote separately as context ("their events were handled already"). The prompt also counts an invitation to
+  a group member's own occasion (a defense, a talk, a farewell) as the recipient's event even when coming is
+  optional. Checked on the real mail (dry run, live model) and in `cal_test.py` (36/36).
 - `risk.py`: **phishing check** per message (`messages.risk`, `risk_note`; computed after the spam decision,
   backfilled once for cached recent mail at start). ≥ `SUSPICIOUS` (3): reader banner, links rewritten to
   `data-blocked-href` (`/body?links=1` enables), attachment download confirm, and the calendar agent **never
