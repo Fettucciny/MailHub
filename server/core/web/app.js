@@ -537,6 +537,15 @@ async function markAllRead() {
 }
 
 // ------------------------------------------------------------------ compose
+// HTML from mail or a signature -> nodes that can't run or restyle the app (the template never runs scripts)
+function inertNodes(html) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html || "";
+  tpl.content.querySelectorAll("script, style, link, base, meta, title, iframe, frame, object, embed, form, input, button, textarea, select").forEach((n) => n.remove());
+  tpl.content.querySelectorAll("*").forEach((n) => [...n.attributes].forEach((at) => { if (/^on/i.test(at.name) || /^\s*javascript:/i.test(at.value)) n.removeAttribute(at.name); }));
+  return tpl.content;
+}
+
 async function compose({ mode, msg, to }) {
   if (!S.accounts.length) { toast("Add a mail account first"); settings("accounts"); return; }
   let q = null;
@@ -553,17 +562,24 @@ async function compose({ mode, msg, to }) {
   const subj = q ? (new RegExp("^" + pre.trim().replace(":", "\\s*:"), "i").test(q.subject) ? q.subject : pre + q.subject) : "";
   const subjIn = h("input", { type: "text", value: subj });
   const editor = h("div", { class: "editor", contenteditable: "true" });
-  editor.append(h("br"));
+  // the From account's signature, below a blank line; it follows the From choice until the user edits it
+  const sigBox = h("div", { class: "mh-signature" });
+  let sigShown = "";
+  const setSig = () => {
+    if (sigBox.isConnected && sigBox.innerHTML !== sigShown) return; // the user changed it: leave it alone
+    const sig = S.accounts.find((a) => a.id === +fromSel.value)?.signature || "";
+    sigBox.replaceChildren(...(sig ? [h("br"), inertNodes(sig)] : []));
+    sigShown = sigBox.innerHTML;
+  };
+  setSig();
+  fromSel.addEventListener("change", setSig);
+  editor.append(h("br"), sigBox);
   let quoted = null;
   if (q) {
     // quoted original: rendered in a sandboxed frame-less container with scripts already stripped server side.
     quoted = h("div", { class: "quoted", contenteditable: "true" });
-    const tpl = document.createElement("template");
-    tpl.innerHTML = mode === "forward" ? q.forward_html : q.reply_html; // inert: template content never runs scripts
     // <style>/<link>/<base> would restyle or redirect the whole app page, so the quote keeps inline styles only
-    tpl.content.querySelectorAll("script, style, link, base, meta, title, iframe, frame, object, embed, form, input, button, textarea, select").forEach((n) => n.remove());
-    tpl.content.querySelectorAll("*").forEach((n) => [...n.attributes].forEach((at) => { if (/^on/i.test(at.name) || /^\s*javascript:/i.test(at.value)) n.removeAttribute(at.name); }));
-    quoted.append(tpl.content);
+    quoted.append(inertNodes(mode === "forward" ? q.forward_html : q.reply_html));
   }
   const files = [];
   const chips = h("div", { class: "chips" });
@@ -822,6 +838,7 @@ async function tabAccounts(body, reload) {
     a.kind === "microsoft" ? h("button", { class: "btn", onclick: () => addMicrosoft(body, a.preset, reload) }, "Sign in again")
       : a.kind === "thunderbird" ? null
       : h("button", { class: "btn", onclick: () => changeSecret(a, reload) }, "Password"),
+    h("button", { class: "btn", onclick: () => editSignature(body, a, reload) }, a.signature ? "Signature ✓" : "Signature"),
     h("button", { class: "btn danger", onclick: async () => {
       if (!confirm(`Remove ${a.email} from MailHub? Mail stays on the provider's server.`)) return;
       try { await api("DELETE", `/api/accounts/${a.id}`); reload(); } catch (e) { fail(e); }
@@ -904,6 +921,29 @@ async function addThunderbird(body, p, reload) {
     h("div", { style: { display: "flex", gap: "8px", marginTop: "12px" } },
       h("button", { class: "btn", onclick: () => addThunderbird(body, p, reload) }, "Refresh"),
       h("button", { class: "btn", onclick: reload }, "Back")));
+}
+
+function editSignature(body, a, reload) {
+  const box = h("div", { class: "editor sig-editor", contenteditable: "true" });
+  box.append(inertNodes(a.signature));
+  const err = h("div", { class: "error" });
+  const save = async (html) => {
+    try {
+      await api("PATCH", `/api/accounts/${a.id}`, { signature: html });
+      const acc = S.accounts.find((x) => x.id === a.id);
+      if (acc) acc.signature = html;
+      toast(html ? "Signature saved" : "Signature removed"); reload();
+    } catch (e) { err.textContent = e.message; }
+  };
+  body.replaceChildren(h("h4", {}, `Signature for ${a.email}`),
+    h("p", { class: "help" }, "Added below new mail, replies and forwards from this account, on the PC and the iPhone. ",
+      "Type it or paste it (links, formatting and pictures from the web are kept)."),
+    box, err,
+    h("div", { style: { display: "flex", gap: "8px", marginTop: "12px" } },
+      h("button", { class: "btn primary", onclick: () => save(box.innerText.trim() || box.querySelector("img") ? box.innerHTML : "") }, "Save"),
+      a.signature ? h("button", { class: "btn danger", onclick: () => save("") }, "Remove") : null,
+      h("button", { class: "btn", onclick: reload }, "Cancel")));
+  box.focus();
 }
 
 function changeSecret(a, reload) {

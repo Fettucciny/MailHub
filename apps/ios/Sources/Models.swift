@@ -26,6 +26,7 @@ struct Account: Codable, Identifiable, Hashable {
     let status: String?
     let error: String?
     let label: String?
+    var signature: String?
     var folders: [Folder]?
 
     var inbox: Folder? { folders?.first { $0.special == "inbox" } }

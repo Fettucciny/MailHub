@@ -28,6 +28,7 @@ struct ComposeView: View {
     @State private var subject = ""
     @State private var text = ""
     @State private var quoteHtml = ""
+    @State private var withSignature = true
     @State private var sending = false
     @State private var error: String?
     @State private var suggestions: [ContactHit] = []
@@ -67,6 +68,18 @@ struct ComposeView: View {
                     TextField("Message", text: $text, axis: .vertical)
                         .lineLimit(8...)
                         .focused($focus, equals: .body)
+                    if let sig = signature {
+                        Toggle(isOn: $withSignature.animation(.smooth)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Signature").font(.footnote).foregroundStyle(.secondary)
+                                Text(Signature.text(sig))
+                                    .font(.subheadline)
+                                    .foregroundStyle(withSignature ? .primary : .tertiary)
+                                    .lineLimit(6)
+                            }
+                        }
+                        .tint(Theme.seal)
+                    }
                     if !quoteHtml.isEmpty {
                         Label(isForward ? "The forwarded message is included below your text"
                                         : "The original message is quoted below your text",
@@ -100,6 +113,12 @@ struct ComposeView: View {
             .task { await prepare() }
         }
         .interactiveDismissDisabled(!text.isEmpty)
+    }
+
+    /// The From account's signature (HTML), if it has one.
+    private var signature: String? {
+        guard let s = accounts.first(where: { $0.id == accountId })?.signature, !s.isEmpty else { return nil }
+        return s
     }
 
     private var isForward: Bool { if case .forward = draft { true } else { false } }
@@ -186,7 +205,9 @@ struct ComposeView: View {
         let typed = text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\n", with: "<br>")
         var body: [String: Any] = ["account_id": accountId, "to": to, "cc": cc, "subject": subject,
-                                   "html": "<div>\(typed)</div>" + (quoteHtml.isEmpty ? "" : "<br>" + quoteHtml)]
+                                   "html": "<div>\(typed)</div>"
+                                       + (withSignature ? signature.map { "<br><div class=\"mh-signature\">\($0)</div>" } ?? "" : "")
+                                       + (quoteHtml.isEmpty ? "" : "<br>" + quoteHtml)]
         switch draft {
         case .reply(let id, _): body["reply_to_id"] = id
         case .forward(let id): body["forward_of"] = id

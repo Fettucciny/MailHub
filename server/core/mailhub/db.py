@@ -91,6 +91,9 @@ class DB:
                               ("urgent", "INTEGER"), ("urgent_note", "TEXT")):
                 if col not in have:
                     self.conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {decl}")
+            have = {r[1] for r in self.conn.execute("PRAGMA table_info(accounts)")}
+            if "signature" not in have:
+                self.conn.execute("ALTER TABLE accounts ADD COLUMN signature TEXT")
             # spam_log rows name the mail by Message-ID too: a mail a provider moves back gets a new row (and row
             # ids get reused), so the row id alone can point at another mail later
             have = {r[1] for r in self.conn.execute("PRAGMA table_info(spam_log)")}

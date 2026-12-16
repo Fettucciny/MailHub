@@ -417,7 +417,26 @@ async def admin_settings_set(request):
 def _account_json(hub: MailHub, a) -> dict:
     return {"id": a["id"], "email": a["email"], "name": a["name"], "preset": a["preset"], "kind": a["kind"],
             "status": a["status"], "error": a["error"], "archive_folder": a["archive_folder"],
+            "signature": a["signature"] or "",
             "label": PRESETS.get(a["preset"], {}).get("label", a["preset"])}
+
+
+SIGNATURE_MAX = 20000
+_SIG_DROP = re.compile(r"<(script|style|iframe|frame|object|embed|form|link|meta|base|title)\b.*?(</\1\s*>|$)",
+                       re.I | re.S)
+_SIG_TAG = re.compile(r"<(input|button|textarea|select)\b[^>]*>", re.I)
+_SIG_ATTR = re.compile(r"""\s(on\w+|srcdoc)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""", re.I)
+_SIG_JS = re.compile(r"""(href|src)\s*=\s*(["']?)\s*(javascript|vbscript|data:text/html)[^"'\s>]*\2""", re.I)
+
+
+def clean_signature(html: str) -> str:
+    """A mail account's signature (HTML the user pasted or typed): no scripts, frames, forms or event handlers."""
+    s = (html or "")[:SIGNATURE_MAX]
+    s = _SIG_DROP.sub("", s)
+    s = _SIG_TAG.sub("", s)
+    s = _SIG_ATTR.sub("", s)
+    s = _SIG_JS.sub(lambda m: m.group(1) + '=""', s)
+    return s.strip()
 
 
 @routes.get("/api/accounts")
@@ -639,6 +658,8 @@ async def accounts_update(request):
         hub.db.x("UPDATE accounts SET name=? WHERE id=?", (b["name"][:80], a["id"]))
     if "archive_folder" in b:
         hub.db.x("UPDATE accounts SET archive_folder=? WHERE id=?", (b["archive_folder"] or None, a["id"]))
+    if "signature" in b:
+        hub.db.x("UPDATE accounts SET signature=? WHERE id=?", (clean_signature(str(b["signature"] or "")) or None, a["id"]))
     if b.get("secret") and a["kind"] == "imap":
         secret = b["secret"].strip().replace(" ", "") if a["preset"] == "gmail" else b["secret"].strip()
         cfg = {k: a[k] for k in ("imap_host", "imap_port", "smtp_host", "smtp_port", "smtp_tls", "username")}

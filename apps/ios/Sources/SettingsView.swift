@@ -40,6 +40,11 @@ struct SettingsView: View {
 
                 Section {
                     ForEach(accounts) { a in
+                        NavigationLink {
+                            SignatureEditor(account: a) { html in
+                                if let i = accounts.firstIndex(where: { $0.id == a.id }) { accounts[i].signature = html }
+                            }
+                        } label: {
                         HStack(spacing: 12) {
                             ProviderIcon(provider: a.provider, size: 28)
                             VStack(alignment: .leading, spacing: 2) {
@@ -52,12 +57,15 @@ struct SettingsView: View {
                             Spacer()
                             Circle().fill(a.status == "error" ? Color.orange : .green).frame(width: 8, height: 8)
                         }
+                        }
                     }
                     Button { web = WebPage(hash: "settings=accounts") } label: {
                         Label("Add or manage accounts", systemImage: "plus.circle")
                     }
                 } header: {
                     Text("Mail accounts")
+                } footer: {
+                    Text("Tap an account for its signature.")
                 }
                 .silkRows()
 
