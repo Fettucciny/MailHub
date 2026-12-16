@@ -17,6 +17,10 @@ Run `MailHub_x.y.z_x64-setup.exe`. Windows SmartScreen may say *Windows protecte
 the app isn't code-signed: **More info → Run anyway**. Closing the window keeps MailHub in the
 tray (so notifications keep coming); right-click the tray icon → **Quit** to exit.
 
+The app shows the server's MailHub, so updates to MailHub reach it without a new installer: it reloads by itself
+after the server is updated. A new installer is needed only when the app itself (tray, notifications, badge)
+changes.
+
 ## macOS
 
 Open the `.dmg` and drag MailHub to Applications. The first time, macOS says it can't check the
@@ -31,7 +35,8 @@ Notifications: allow them when asked. The dock icon shows the unread count.
    Sideloadly signs the app with your Apple ID; it uses one of the 3 app slots a free Apple ID has.
 3. On the phone: **Settings → General → VPN & Device Management** → your Apple ID → **Trust**.
    On iOS 16+, also turn on **Settings → Privacy & Security → Developer Mode** (the phone restarts).
-4. Open MailHub, choose the server, sign in, and allow notifications.
+4. Open MailHub, choose the server, sign in, and allow notifications. Until `mail.<your-domain>` is set up
+   (`SETUP-CLOUDFLARE.md`), choose **Home network only**: the app then works only on the home Wi-Fi.
 
 Limits of a free Apple ID:
 - The app stops opening after **7 days** unless it's re-signed. In Sideloadly, enable

@@ -102,3 +102,14 @@ MailHub server (Docker on Unraid, 192.168.50.10)
 
 Changed from the plan above: the iOS app is a small native Swift app instead of Tauri (Tauri's iOS
 build requires Apple code signing; a plain Xcode project builds unsigned for Sideloadly).
+
+## Status (2026-12-15)
+
+| Phase | State |
+|---|---|
+| 1. Server core + web GUI | Live; since then: calendar agent, phishing check, Junk review by the Assistant, calendar view, Send later, address suggestions |
+| 2. Microsoft sign-in | Done: Outlook.com/Hotmail sign in with Microsoft; Illinois needs admin approval, so it goes through Thunderbird on the server |
+| 3. Spam filter | Changed (user, 2026-12-06): the providers decide, MailHub rescues; since 2026-12-15 a trial week of MailHub's own verdicts (moves nothing) |
+| 4. Full web GUI | Done; plus a left rail (Mail / Calendar / Settings), per-inbox counts, Illinois directory and availability through Outlook on the PC |
+| 5. Apps | Windows app installed on the PC (2026-12-15). macOS not used. **iPhone: next, in its own session** (`HANDOFF.md` §7) |
+| 6. Cloudflare | Still waits for the user (`SETUP-CLOUDFLARE.md`). DeskWidget part done: its Mail card reads MailHub |

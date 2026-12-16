@@ -1,6 +1,6 @@
 # MailHub: handoff for the next session
 
-Updated 2026-12-02 (second session). Read this, `PLAN.md` and `README.md` first.
+Updated 2026-12-15. Read this, `PLAN.md` and `README.md` first. **Working on the iPhone app? Start at §7.**
 
 ## 1. What the user wants
 
@@ -29,7 +29,7 @@ Updated 2026-12-02 (second session). Read this, `PLAN.md` and `README.md` first.
 | Thunderbird + bridge | `MailHub-Thunderbird` (**https**://…:5800, web login `mailhub`, password set by the user with `webauth-user`), `MailHub-Bridge` (API `172.17.0.1:8790`, add-on link `172.17.0.1:8791`) | **Illinois blocks MailHub's own app (admin approval), allows Thunderbird.** MailHub reads such accounts through the bridge: account kind `thunderbird` (`tb_sync.py`). Deploy targets `thunderbird` (recreates the container) and `bridge` (add-on; restarts Thunderbird when it changed: don't while the user is signing in there) |
 | Desktop apps | `apps/desktop` (Tauri 2) | Loads the server's web GUI; tray, notifications, badge; capability `remote.urls` lists the allowed server URLs |
 | iOS app | `apps/ios` (SwiftUI + WKWebView, XcodeGen) | Unsigned build in CI → Sideloadly. JS bridge `webkit.messageHandlers.mailhub`; background refresh with the session cookie as Bearer |
-| Builds | `.github/workflows/apps.yml` | Needs the repo on GitHub (not created yet: ask the user) |
+| Builds | `.github/workflows/apps.yml` | Public repo github.com/Fettucciny/MailHub; runs on pushes under `apps/` or by hand. Last run 2026-12-03 (all three green) |
 
 Ollama on the server has `OLLAMA_MAX_LOADED_MODELS=1` and serves CortEX's Sakura translator (one slot since
 2026-12-06), so MailHub doesn't use it (it would evict their model). GPU budget (8 GB): Assistant 3.2 GB +
@@ -70,6 +70,15 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
     Sent copy is retried. IMAP accounts only; Thunderbird accounts send through the bridge.
   - Web: each account's inbox with its unread count under All inboxes; trial feedback buttons update the
     row in place (no reload, no jump to the top).
+  - **Pages pick up a deploy by themselves.** `/` links `app.js`/`style.css` as `?v=<file mtime>` and carries
+    `<meta name="mailhub-build">`; `/api/state` returns `build`; `/static/*` is `no-cache` (unchanged → 304).
+    `checkBuild()` in app.js runs on a WebSocket *re*connect (a deploy restarts the server) and on
+    `resume()` (visibility, `mailhub-resume`, `online`): a new build reloads the page, or shows a Reload toast
+    while a dialog (a mail being written) is open. Why: the Windows app hides to the tray when closed and its
+    WebView had no cache rules, so the user saw the old GUI hours after the deploy. A page from before this
+    change (2026-12-15 evening) needs one manual reload (Ctrl+R / pull to refresh).
+  - Phone layout (≤ 760 px): the rail is a bottom bar (Mail / Calendar / Settings). Its rules must stay
+    *after* the base `.rail` rules in style.css; until 2026-12-15 they were before them and the bar was missing.
 - `imap_sync.py`: one `AccountWorker` thread per account (all IMAP for that account on that thread;
   web handlers queue calls with `worker.call(fn, ...)`), plus an `Idler` thread doing IMAP IDLE on
   the Inbox. Polls: Inbox 2 min (fallback), Junk 3 min, others 10 min, folder list 30 min.
@@ -223,22 +232,56 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
 | Illinois | **Through Thunderbird** (kind `thunderbird`) | MailHub's own Azure app gets "Need admin approval" (2026-12-02). Thunderbird is allowed |
 | iCloud | `imap.mail.me.com`, `smtp.mail.me.com:587` + app-specific password | |
 
-## 6. What's left
+## 6. State and what's left (2026-12-15)
 
-1. **User:** Azure app registration → client id into Settings → Server (`SETUP-MICROSOFT.md`).
-   Done 2026-12-02: Outlook.com works; Illinois is blocked (admin approval) and goes through Thunderbird.
-2. **Done 2026-12-02:** public repo https://github.com/Fettucciny/MailHub (user chose public; history
-   was scanned for secrets first). The `apps` workflow built all three on its first run (~10 min;
-   it runs on pushes under `apps/` or by hand). Installers downloaded to `dist/` (gitignored) with
-   `gh run download <id> -R Fettucciny/MailHub`. The Windows build was started from an
-   `msiexec /a` extraction and showed the server-choice page; not yet tried on an iPhone or Mac.
-   Annotations warn that the v4 actions use Node 20 (still works).
-3. **User:** add `mail.<your-domain>` → `http://192.168.50.10:8793` in Cloudflare.
-4. First real accounts: watch the log during the first Gmail sync (large mailboxes: header sync of
-   every folder; bodies only for 30 days).
-5. Later: drafts (not saved yet), calendar (not covered). Done 2026-12-15: DeskWidget's Mail card reads MailHub
-   (`mailhub.mail` in its config; `/api/folders` + `/api/messages?folder=unread` with a Bearer token, Read/Archive
-   through `/api/actions` + `/api/undo`). The user wants to use only MailHub (PC: the Windows app, installed
-   2026-12-15 in `%LOCALAPPDATA%\MailHub`; iPhone: still the Outlook app until MailHub can notify, e.g. web push
-   from a Home Screen web app once `mail.<your-domain>` exists). DeskWidget still starts a hidden Outlook for the
-   calendar; its client-side junk filter is the likely cause of the 2026-12-15 re-junking.
+Live and pushed (main at the last commit of this file): everything above. The user's accounts: Gmail, two
+Outlook.com/Hotmail (Microsoft sign-in), Illinois through Thunderbird; all `ok`.
+
+- **Windows app:** installed in `%LOCALAPPDATA%\MailHub` (2026-12-15). It shows the server's web GUI, so GUI
+  changes need only a server deploy (pages reload themselves, above). Only changes to `apps/desktop` (tray,
+  notifications, badge) need a new installer from the `apps` workflow.
+- **DeskWidget** (separate repo `..\DeskWidget`, not on GitHub): its Mail card reads MailHub (`mailhub.mail`),
+  and its `services/mailhub_relay.py` answers the directory/free-busy questions through classic Outlook
+  (`services/outlook_directory.py`). Outlook stays running hidden for that and for DeskWidget's calendar.
+- **Spam trial:** started 2026-12-15 for the user; review the disagreements around 2026-12-22, then decide on the
+  mode where MailHub moves mail both ways.
+- **User to do:** `mail.<your-domain>` in the Cloudflare tunnel (`SETUP-CLOUDFLARE.md`): it doesn't resolve yet
+  (checked 2026-12-15), so nothing reaches MailHub from outside the home network. Suggested earlier: Outlook
+  classic's junk filter to *No Automatic Filtering* (it re-junked a rescued mail), Gmail's "Show in IMAP" for Spam.
+- **Not done:** drafts aren't saved to the server; no web push yet.
+
+## 7. Next: the iPhone app (moved to its own session 2026-12-15)
+
+What exists (`apps/ios`, ~460 lines of Swift, XcodeGen `project.yml`, iOS 16+, bundle `com.fettucciny.mailhub`):
+
+- `MailHubApp.swift`: the app, the server choice (home `http://192.168.50.10:8793` or `https://mail.<your-domain>`),
+  notification permission, `scenePhase` → `Refresh.schedule()` / `becameActive()`.
+- `WebContainer.swift`: WKWebView on the server's GUI, pull to refresh, links to Safari, attachments through the
+  share sheet. The page sees `window.MailHubNative = {platform: 'ios'}` and posts to
+  `webkit.messageHandlers.mailhub`: `notify {title, body, message}`, `badge {count}`, `open {url}`,
+  `changeServer`, `askNotifications` (the GUI's `native` object at the top of `web/app.js`). The app sends the
+  page `mailhub-resume` when it comes back, which now also checks for a new build (§2).
+- `Refresh.swift`: `BGAppRefreshTask` (`com.fettucciny.mailhub.refresh`, earliest 15 min): reads the session token
+  and calls `GET /api/messages?folder=unread&limit=20` and `GET /api/folders` with `Authorization: Bearer`,
+  then posts local notifications for new ids and sets the badge. Keep those two endpoints' fields
+  (`id, from_name, from, subject`; `folders[].special, unread`) if the API changes.
+- Built unsigned on GitHub's macOS runner (`apps.yml` job `ios`: xcodegen → xcodebuild without signing → zip
+  `MailHub-unsigned.ipa`), signed on the PC by Sideloadly with the user's free Apple ID (one free app slot left).
+
+State: **never installed on the iPhone**; the last `.ipa` is from 2026-12-03 (the GUI inside comes from the server,
+so it's current anyway). The user still uses the Outlook app on the iPhone because MailHub can't notify reliably.
+
+Open questions / limits to work on:
+- **Notifications.** A free Apple ID gets no APNs, and background refresh runs when iOS likes (15 min to hours).
+  Options: (a) keep the native app + background refresh; (b) a Home Screen web app (manifest exists:
+  `web/manifest.json`) with **Web Push** (iOS 16.4+, needs HTTPS → needs `mail.<your-domain>` first, plus
+  VAPID keys and a push sender in the server); (c) a paid developer account ($99/yr) for APNs and 1-year signing.
+  Ask the user before choosing.
+- **Re-signing every 7 days** (free Apple ID): Sideloadly auto-refresh needs the PC on and the phone on the same Wi-Fi.
+- **Away from home** needs the Cloudflare hostname (§6). The app's *default* server is `https://mail.<your-domain>`
+  (`AppModel.defaultServer`), which doesn't resolve yet: pick *Home network only* until it does.
+- **Phone GUI:** checked only in headless Edge at 520 px (no real iPhone yet): bottom bar, list, reader. Not yet
+  checked on a phone: the Calendar week view (7 columns at 375 px are tight; the day view may be the better
+  default), the compose Availability grid, Send later menu, safe-area insets with the bottom bar.
+- Directory names and Availability come from Outlook on the user's PC (the relay): they work on the iPhone too,
+  but only while DeskWidget runs on the PC.

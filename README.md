@@ -23,11 +23,16 @@ Browser · MailHub for Windows · MailHub for macOS · MailHub for iPhone/iPad
       read / flag / archive / delete / move / spam with Undo, send / reply / forward with attachments
 - [x] Junk rescue, per person: sender rules plus the assistant model's Junk review, with Undo
 - [x] Web GUI (desktop and phone layouts)
+- [x] Calendar (week/day view of your iCloud calendars, new events), Send later, address suggestions,
+      each account's inbox with its unread count
+- [x] Illinois directory names and colleagues' availability, through Outlook on your PC (DeskWidget)
 - [x] Apps: Windows and macOS (Tauri), iPhone/iPad (Swift); built by GitHub Actions
-- [ ] Microsoft sign-in registration (you, once: `SETUP-MICROSOFT.md`)
+      (https://github.com/Fettucciny/MailHub → Actions → apps). Windows app installed on the PC
+- [ ] iPhone app installed with Sideloadly; reliable notifications on the iPhone (`HANDOFF.md` §7)
+- [x] Microsoft sign-in registration (`SETUP-MICROSOFT.md`); Illinois goes through Thunderbird on the server
 - [ ] `mail.<your-domain>` in the Cloudflare tunnel (you: `SETUP-CLOUDFLARE.md`)
-- [x] App builds on GitHub: https://github.com/Fettucciny/MailHub (Actions → apps)
-- [ ] DeskWidget reads mail from MailHub instead of Outlook
+- [x] DeskWidget reads mail from MailHub instead of Outlook
+- [ ] Spam: a trial week of MailHub's own verdicts (started 2026-12-15); then decide whether MailHub moves mail itself
 
 ## First start
 
@@ -88,6 +93,24 @@ week's mail is checked too.
   address, or a mail written to you personally (for meetings: from someone you've written to). Every other event
   carries an explicit "no alert", so your iPhone's default alert isn't added to it either.
 
+## Calendar, Send later, addresses and availability
+
+The bar on the left (at the bottom on a phone) switches between **Mail**, **Calendar** and **Settings**.
+
+- **Calendar** shows all your iCloud calendars by week or by day (repeating events included). Click an empty time
+  to add an event, or an event to see or delete it. Tick calendars on and off in the legend. A message's calendar
+  button can also make an event from that mail.
+- **Send later…** next to Send: by default 8:00 on the recipient's next business day *in their time zone* (taken
+  from the mails they've sent you; else yours), or a time you choose. **Scheduled** in the mail list shows what's
+  waiting, with Send now and Cancel. The mail is sent by the server, so the PC can be off.
+- **Address suggestions** in To/Cc/Bcc: people you've written to or had mail from, and, from 3 letters, the
+  **Illinois directory** (marked *directory*).
+- **Availability** in a new mail or a new event: a grid of when the recipients (and your own accounts) are free
+  or busy, from the Illinois Exchange calendars. Click a free time in a new event to move it there.
+
+The Illinois directory and availability come from classic Outlook on your PC, through DeskWidget: they work while
+DeskWidget runs there (it keeps a hidden Outlook running); otherwise MailHub says the PC is offline.
+
 ## Phishing and scam protection
 
 MailHub checks every message for signs of phishing: a sender you've never dealt with, a forged or
@@ -116,6 +139,10 @@ format, and links are stripped from what goes into the calendar (except Zoom, Te
 ..\DeskWidget\.venv\Scripts\python.exe deploy.py bridge     # old Thunderbird bridge (fallback only)
 ```
 
+Open pages and the Windows app load a deploy by themselves (they reload when they reconnect or come back into
+view; while you're writing a mail they offer a Reload button instead).
+
 Tests run against a separate test copy (`MailHub-Test`, port 8795) and a throwaway GreenMail test
 mail server, never against real mail: `bash tools/test_reset.sh` then
-`..\DeskWidget\.venv\Scripts\python.exe tools/api_test.py`. See `HANDOFF.md`.
+`..\DeskWidget\.venv\Scripts\python.exe tools/api_test.py`, then `tools/spam_test.py` and
+`tools/features_test.py`. See `HANDOFF.md` §3.

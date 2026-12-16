@@ -196,9 +196,6 @@ label.field > span { display: block; font-size: 12px; color: var(--muted); margi
   .mobile-only { display: inline-flex !important; }
   .desktop-only { display: none !important; }
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
-  .rail { grid-column: 1; grid-row: 3; flex-direction: row; justify-content: space-around; border-right: 0;
-    border-top: 1px solid var(--line); padding: 4px 0 calc(4px + env(safe-area-inset-bottom)); }
-  .rail .spacer { display: none; }
   .shell.cal-mode .cal { grid-column: 1; grid-row: 2; }
   .shell.cal-mode .nav, .shell.cal-mode .list, .shell.cal-mode .reader { display: none !important; }
   .cal-head h2 { font-size: 15px; }
@@ -236,6 +233,12 @@ details > summary { cursor: pointer; margin: 6px 0; }
 .rail-btn svg { width: 20px; height: 20px; }
 .rail-btn:hover { background: var(--panel2); color: var(--text); }
 .rail-btn.active { background: var(--accent-soft); color: var(--accent); }
+/* phone: the rail is a bottom bar (after the rules above, so it wins over them) */
+@media (max-width: 760px) {
+  .rail { grid-column: 1; grid-row: 3; flex-direction: row; justify-content: space-around; border-right: 0;
+    border-top: 1px solid var(--line); padding: 4px 0 calc(4px + env(safe-area-inset-bottom)); }
+  .rail .spacer { display: none; }
+}
 .cal { display: none; }
 .shell.cal-mode .nav, .shell.cal-mode .list, .shell.cal-mode .reader { display: none; }
 .shell.cal-mode .cal { display: flex; flex-direction: column; grid-column: 2 / -1; grid-row: 2; min-height: 0; background: var(--bg); }
