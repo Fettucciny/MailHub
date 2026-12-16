@@ -57,7 +57,10 @@ struct MailRoot: View {
                 .id(current.query)
                 .navigationDestination(for: MessageSummary.self) { MessageView(id: $0.id, summary: $0) }
                 .navigationDestination(for: Int.self) { MessageView(id: $0, summary: nil) }
-                .toolbar(sidebar ? .hidden : .visible, for: .tabBar)
+                // The tab bar shows only on the list itself: not with the sidebar out, and not at all while a mail is
+                // open (the list stays under it in the stack, so it must ask for hidden too, or its "visible" wins
+                // when the open mail is scrolled to the top). It comes back once you're back on the list.
+                .toolbar(sidebar || !path.isEmpty ? .hidden : .visible, for: .tabBar)
         }
         .overlay(alignment: .leading) {
             // swipe in from the left edge to open the sidebar (only on the list, so the back swipe still works)

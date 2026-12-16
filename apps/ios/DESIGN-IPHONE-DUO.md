@@ -41,8 +41,10 @@ of a `NavigationStack` into the bar below the camera on the right. The app's job
 
 Nothing Duo-specific happens on the outer screen: the Liquid Glass tab bar at the bottom (it shrinks while you
 scroll down), toolbars at the top and bottom as on any iPhone. A screen with its own bottom toolbar (an open
-mail) hides the tab bar while it's shown (`.toolbar(.hidden, for: .tabBar)`), as Apple Mail does: otherwise the
-floating tab bar covers the toolbar's buttons (it did, until 2026-12-16).
+mail) hides the tab bar the whole time it's open, scrolled or not, as Apple Mail does; the tab bar comes back
+only on the list. Both the open page and the page under it in the stack must ask for `.hidden`
+(`.toolbar(..., for: .tabBar)`): the list's own "visible" otherwise wins when the mail is scrolled to the top, and
+the floating tab bar covers the mail's buttons (it did, until 2026-12-16).
 
 Every pushed page goes back with the system's swipe from the left edge, with Apple's own animation, on both
 screens. Never hide the back button or the navigation bar of a pushed page (that turns the swipe off), and never
