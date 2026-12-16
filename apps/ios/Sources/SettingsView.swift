@@ -36,6 +36,7 @@ struct SettingsView: View {
                     .padding(.vertical, 4)
                     Button { changingPassword = true } label: { Label("Change password", systemImage: "key") }
                 }
+                .silkRows()
 
                 Section {
                     ForEach(accounts) { a in
@@ -58,6 +59,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Mail accounts")
                 }
+                .silkRows()
 
                 Section {
                     Picker(selection: $spamMode) {
@@ -81,6 +83,7 @@ struct SettingsView: View {
                          : spamMode == "trial" ? "MailHub only notes what it would do, to compare with your provider."
                          : "MailHub leaves your mail where your provider put it.")
                 }
+                .silkRows()
 
                 Section("Calendar") {
                     if let c = calendar, c.connected {
@@ -101,6 +104,7 @@ struct SettingsView: View {
                               systemImage: "calendar.badge.plus")
                     }
                 }
+                .silkRows()
 
                 Section("This iPhone") {
                     LabeledContent {
@@ -121,6 +125,7 @@ struct SettingsView: View {
                         Label("Server", systemImage: "server.rack")
                     }
                 }
+                .silkRows()
 
                 Section {
                     Button { web = WebPage(hash: "settings=\(model.user?.isAdmin == true ? "accounts" : "profile")") } label: {
@@ -130,8 +135,10 @@ struct SettingsView: View {
                         Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                     }
                 }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                .silkRows()
+                if let error { Section { Text(error).foregroundStyle(.red) }.silkRows() }
             }
+            .silkBackground()
             .navigationTitle("Settings")
             .animation(.smooth, value: accounts)
             .animation(.smooth, value: calendar?.connected)
@@ -200,8 +207,10 @@ struct PasswordSheet: View {
                     SecureField("New password", text: $new).textContentType(.newPassword)
                     SecureField("New password again", text: $again).textContentType(.newPassword)
                 } footer: { Text("At least 8 characters.") }
+                .silkRows()
                 if let error { Text(error).foregroundStyle(.red) }
             }
+            .silkBackground()
             .navigationTitle("Change password")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

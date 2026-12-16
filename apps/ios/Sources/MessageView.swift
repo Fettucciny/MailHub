@@ -55,12 +55,16 @@ struct MessageView: View {
                 Divider().padding(.horizontal)
                 MailBody(messageId: id, height: $bodyHeight, ready: $bodyReady)
                     .frame(height: bodyHeight)
+                    .padding(12)
+                    .background(Color.white, in: .rect(cornerRadius: 18))
+                    .padding(.horizontal, 10)
                     .opacity(bodyReady ? 1 : 0)
                     .overlay(alignment: .top) { if !bodyReady { ProgressView().padding(.top, 30) } }
                     .animation(.smooth(duration: 0.3), value: bodyReady)
             }
             .padding(.vertical)
         }
+        .silkBackground()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .bottomBar) {
@@ -215,6 +219,7 @@ struct MailBody: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.dataDetectorTypes = [.link, .phoneNumber, .address, .calendarEvent]
         let web = WKWebView(frame: .zero, configuration: config)
+        web.overrideUserInterfaceStyle = .light   // mail is drawn as its sender designed it, on white
         web.isOpaque = false
         web.backgroundColor = .clear
         web.scrollView.isScrollEnabled = false

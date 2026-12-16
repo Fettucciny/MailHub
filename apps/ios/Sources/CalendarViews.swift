@@ -111,6 +111,7 @@ struct CalendarRoot: View {
                     })
                 }
             }
+            .background(Theme.silk.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -243,11 +244,11 @@ struct DayCell: View {
         VStack(spacing: 3) {
             Text("\(Calendar.current.component(.day, from: day))")
                 .font(.callout.weight(today || selected ? .bold : .regular))
-                .foregroundStyle(selected ? .white : today ? Color.accentColor : inMonth ? .primary : .secondary.opacity(0.5))
+                .foregroundStyle(selected ? .white : today ? Theme.seal : inMonth ? .primary : .secondary.opacity(0.5))
                 .frame(width: 32, height: 32)
                 .background {
                     if selected {
-                        Circle().fill(today ? Color.accentColor : Color.primary)
+                        Circle().fill(today ? Theme.seal : Theme.rowStrong)
                     }
                 }
             HStack(spacing: 2) {
@@ -278,7 +279,9 @@ struct DayAgenda: View {
                         .buttonStyle(.plain)
                 }
             }
+            .silkRows()
         }
+        .silkBackground()
         .listStyle(.insetGrouped)
         .animation(.smooth, value: list)
     }
@@ -325,9 +328,9 @@ struct WeekView: View {
                         Text(d.formatted(.dateTime.weekday(.narrow))).font(.caption2).foregroundStyle(.secondary)
                         Text("\(cal.component(.day, from: d))")
                             .font(.callout.weight(sel ? .bold : .regular))
-                            .foregroundStyle(sel ? .white : cal.isDateInToday(d) ? Color.accentColor : .primary)
+                            .foregroundStyle(sel ? .white : cal.isDateInToday(d) ? Theme.seal : .primary)
                             .frame(width: 30, height: 30)
-                            .background { if sel { Circle().fill(cal.isDateInToday(d) ? Color.accentColor : .primary) } }
+                            .background { if sel { Circle().fill(cal.isDateInToday(d) ? Theme.seal : Theme.rowStrong) } }
                     }
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
@@ -408,8 +411,8 @@ struct Timeline: View {
                             }
                             if let i = days.firstIndex(where: cal.isDateInToday) {
                                 let y = CGFloat(Date.now.timeIntervalSince(cal.startOfDay(for: .now)) / 3600) * hour
-                                Rectangle().fill(.red).frame(width: colW, height: 2)
-                                    .overlay(alignment: .leading) { Circle().fill(.red).frame(width: 8, height: 8).offset(x: -4) }
+                                Rectangle().fill(Theme.seal).frame(width: colW, height: 2)
+                                    .overlay(alignment: .leading) { Circle().fill(Theme.seal).frame(width: 8, height: 8).offset(x: -4) }
                                     .offset(x: Self.gutter + colW * CGFloat(i), y: y)
                             }
                         }
@@ -508,16 +511,20 @@ struct EventDetail: View {
                     if let l = event.location, !l.isEmpty { Label(l, systemImage: "mappin.and.ellipse") }
                     if event.recurring == true { Label("Repeats", systemImage: "repeat") }
                 }
+                .silkRows()
                 if let n = event.notes, !n.isEmpty {
                     Section("Notes") { Text(n).textSelection(.enabled) }
+                    .silkRows()
                 }
                 if event.href != nil {
                     Section {
                         Button("Delete event", role: .destructive) { confirm = true }
                     }
+                    .silkRows()
                 }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                if let error { Section { Text(error).foregroundStyle(.red) }.silkRows() }
             }
+            .silkBackground()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -574,11 +581,13 @@ struct EventEditor: View {
                     TextField("Title", text: $title)
                     TextField("Location", text: $location)
                 }
+                .silkRows()
                 Section {
                     Toggle("All day", isOn: $allDay.animation(.smooth))
                     DatePicker("Starts", selection: $start, displayedComponents: allDay ? .date : [.date, .hourAndMinute])
                     DatePicker("Ends", selection: $end, in: start..., displayedComponents: allDay ? .date : [.date, .hourAndMinute])
                 }
+                .silkRows()
                 Section {
                     if store.calendars.count > 1 {
                         Picker("Calendar", selection: $calendar) {
@@ -599,9 +608,12 @@ struct EventEditor: View {
                         Text("1 day before").tag(1440)
                     }
                 }
+                .silkRows()
                 Section { TextField("Notes", text: $notes, axis: .vertical).lineLimit(3...) }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                .silkRows()
+                if let error { Section { Text(error).foregroundStyle(.red) }.silkRows() }
             }
+            .silkBackground()
             .navigationTitle("New event")
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: start) { old, new in end = end.addingTimeInterval(new.timeIntervalSince(old)) }

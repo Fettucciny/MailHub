@@ -60,8 +60,10 @@ struct ScreeningView: View {
                     } footer: {
                         Text("Swipe right to keep what MailHub did, left to undo it. MailHub learns from both.")
                     }
+                    .silkRows()
                 }
             }
+            .silkBackground()
             .overlay {
                 if !loaded && error == nil {
                     ProgressView()

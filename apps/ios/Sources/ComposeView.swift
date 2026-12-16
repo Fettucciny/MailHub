@@ -62,6 +62,7 @@ struct ComposeView: View {
                     }
                     TextField("Subject", text: $subject).focused($focus, equals: .subject)
                 }
+                .silkRows()
                 Section {
                     TextField("Message", text: $text, axis: .vertical)
                         .lineLimit(8...)
@@ -73,10 +74,13 @@ struct ComposeView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                .silkRows()
                 if let error {
                     Section { Text(error).foregroundStyle(.red) }
+                    .silkRows()
                 }
             }
+            .silkBackground()
             .animation(.smooth, value: suggestions)
             .animation(.smooth, value: showCc)
             .navigationTitle(title)

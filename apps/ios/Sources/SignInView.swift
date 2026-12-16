@@ -44,6 +44,7 @@ struct SignInView: View {
                     .padding(.vertical, 12)
                     .listRowBackground(Color.clear)
                 }
+                .silkRows()
                 Section("Server") {
                     Picker("Server", selection: $choice.animation(.smooth)) {
                         ForEach(options.indices, id: \.self) { i in Text(options[i].0).tag(i) }
@@ -59,6 +60,7 @@ struct SignInView: View {
                             .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
+                .silkRows()
                 Section("Sign in") {
                     TextField("Username", text: $username)
                         .textContentType(.username)
@@ -73,6 +75,7 @@ struct SignInView: View {
                         .submitLabel(.go)
                         .onSubmit { Task { await signIn() } }
                 }
+                .silkRows()
                 Section {
                     Button {
                         Task { await signIn() }
@@ -90,7 +93,9 @@ struct SignInView: View {
                             .transition(.opacity)
                     }
                 }
+                .silkRows()
             }
+            .silkBackground()
             .animation(.smooth, value: error)
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {

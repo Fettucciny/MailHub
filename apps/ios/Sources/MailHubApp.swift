@@ -175,6 +175,8 @@ struct RootView: View {
             }
         }
         .animation(.smooth(duration: 0.35), value: model.signedIn)
+        .preferredColorScheme(.dark)
+        .tint(Theme.seal)
     }
 }
 

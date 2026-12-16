@@ -103,6 +103,7 @@ struct MailboxList: View {
                     }
                 }
             }
+            .silkRows()
             Section("Accounts") {
                 ForEach(store.accounts) { a in
                     DisclosureGroup(isExpanded: Binding(
@@ -138,10 +139,13 @@ struct MailboxList: View {
                     }
                 }
             }
+            .silkRows()
             if let e = store.error {
                 Section { Label(e, systemImage: "wifi.exclamationmark").foregroundStyle(.secondary) }
+                .silkRows()
             }
         }
+        .silkBackground()
         .overlay {
             if !store.loaded && store.error == nil { ProgressView() }
         }
@@ -230,12 +234,14 @@ struct MessageList: View {
                 .onAppear {
                     if m.id == messages.last?.id, more, results == nil { Task { await loadMore() } }
                 }
+                .listRowBackground(Color.clear)
             }
             if more && results == nil {
                 HStack { Spacer(); ProgressView(); Spacer() }.listRowSeparator(.hidden)
             }
         }
         .listStyle(.plain)
+        .silkBackground()
         .overlay {
             if loading && messages.isEmpty {
                 ProgressView()
@@ -391,7 +397,7 @@ struct MessageRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Circle()
-                .fill(message.seen ? Color.clear : Color.blue)
+                .fill(message.seen ? Color.clear : Theme.seal)
                 .frame(width: 9, height: 9)
                 .padding(.top, 6)
                 .animation(.smooth, value: message.seen)
