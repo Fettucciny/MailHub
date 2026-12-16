@@ -96,8 +96,9 @@ class Apns:
 class Pusher:
     """Watches the hub's events; sends new-mail and badge pushes to each user's registered iPhones."""
 
-    def __init__(self, db, apns: Apns | None = None):
+    def __init__(self, db, apns: Apns | None = None, urgency=None):
         self.db = db
+        self.urgency = urgency  # Urgency (urgency.py): which new mails get a time-sensitive push
         if apns is None and os.environ.get("MAILHUB_APNS_MEMORY") == "1":
             apns = Apns(topic="test", memory=True)  # the TEST instance: record pushes (GET /api/push/test-sent)
         self.apns = apns or Apns(os.environ.get("MAILHUB_APNS_KEY_PATH", "/apns/apns.p8"),
@@ -201,11 +202,20 @@ class Pusher:
         items = event.get("items") or []
         count = int(event.get("count") or len(items))
         badge = self.unread(user_id)
-        payload = {"aps": {"alert": {"title": "MailHub",
-                                     "body": "New mail" if count == 1 else f"{count} new messages"},
-                           "badge": badge, "sound": "default", "mutable-content": 1, "thread-id": "mail"},
-                   "ids": [int(i["id"]) for i in items if "id" in i][:5], "count": count}
-        if self._send_all(user_id, payload, 10, None, f"{count} new"):
+        ids = [int(i["id"]) for i in items if "id" in i][:5]
+        urgent = False
+        if self.urgency is not None:
+            try:
+                urgent = any(self.urgency.judge(ids).values())
+            except Exception as exc:  # noqa: BLE001  never lose a push over the judgement
+                log.warning("urgency failed: %s: %s", type(exc).__name__, exc)
+        aps = {"alert": {"title": "MailHub", "body": "New mail" if count == 1 else f"{count} new messages"},
+               "badge": badge, "sound": "default", "mutable-content": 1, "thread-id": "mail"}
+        if urgent:
+            aps["interruption-level"] = "time-sensitive"
+            aps["relevance-score"] = 1.0
+        payload = {"aps": aps, "ids": ids, "count": count}
+        if self._send_all(user_id, payload, 10, None, f"{count} new" + (" (time-sensitive)" if urgent else "")):
             with self._lock:
                 self._badge_sent[user_id] = badge
                 self._badge_due.pop(user_id, None)

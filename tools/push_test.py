@@ -125,6 +125,25 @@ time.sleep(1)
 check("signed-out phone gets nothing", not [p for p in sent(a)[n:] if p["token"] == other])
 check("signed-in phone still does", any(p["token"] == TOKEN for p in sent(a)[n:]))
 
+# time-sensitive pushes: the household model decides (this asks the live Assistant container)
+def push_for(subj, html):
+    n = len(sent(a))
+    a.req("POST", "/api/send", {"account_id": aid, "to": "alice@test.local", "subject": subj, "html": html})
+    return wait_for(lambda: next((p for p in sent(a)[n:] if p["token"] == TOKEN and p["payload"].get("ids")), None), 120)
+
+code = push_for("Your sign-in code", "<p>Someone is signing in to your Northwind account. Your one-time code is "
+                "<b>482913</b>. It expires in 10 minutes. If this wasn't you, change your password now.</p>")
+check("a sign-in code is time-sensitive", code and code["payload"]["aps"].get("interruption-level") == "time-sensitive",
+      code and code["payload"]["aps"])
+check("time-sensitive push still carries no subject", code and "sign-in code" not in json.dumps(code["payload"]))
+sale = push_for("Our winter sale ends tonight!", "<p>Save 30% on all sweaters until midnight. Shop now and get free "
+                "shipping on orders over $50.</p>")
+check("a sale is not time-sensitive", sale and "interruption-level" not in sale["payload"]["aps"], sale and sale["payload"]["aps"])
+chat = push_for("Photos from the weekend", "<p>Hi! Here are the photos from Saturday's hike. No rush, have a look "
+                "when you get a chance.</p>")
+check("ordinary personal mail is not time-sensitive", chat and "interruption-level" not in chat["payload"]["aps"],
+      chat and chat["payload"]["aps"])
+
 ok = sum(1 for _, v in results if v)
 print(f"\n{ok}/{len(results)} passed")
 sys.exit(0 if ok == len(results) else 1)

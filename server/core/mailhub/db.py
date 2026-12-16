@@ -87,7 +87,8 @@ class DB:
             self.conn.executescript(SCHEMA)
             # columns added after the first release
             have = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
-            for col, decl in (("risk", "INTEGER"), ("risk_note", "TEXT"), ("llm_review", "TEXT")):
+            for col, decl in (("risk", "INTEGER"), ("risk_note", "TEXT"), ("llm_review", "TEXT"),
+                              ("urgent", "INTEGER"), ("urgent_note", "TEXT")):
                 if col not in have:
                     self.conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {decl}")
             # spam_log rows name the mail by Message-ID too: a mail a provider moves back gets a new row (and row

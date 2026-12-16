@@ -34,6 +34,7 @@ from .contacts import Contacts
 from .relay import Offline, Relay
 from .push import Pusher
 from .screening import Screening
+from .urgency import Urgency
 from .events import CalendarAgent, Suspicious, Unavailable
 from .tb_sync import Bridge, BridgeDown, BridgeError, ThunderbirdWorker
 
@@ -84,7 +85,8 @@ class MailHub:
         self.calview = CalendarView(self)
         self.contacts = Contacts(self.db)
         self.relay = Relay()
-        self.pusher = Pusher(self.db)
+        self.urgency = Urgency(self)
+        self.pusher = Pusher(self.db, urgency=self.urgency)
         self.screening = Screening(self)
         self.hub.listeners.append(self.pusher.on_event)
         self.ms_flows: dict[str, dict] = {}
