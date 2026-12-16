@@ -302,7 +302,15 @@ no sender or subject).
   calls gone are dropped. APNs key: the team key in `/mnt/user/appdata/deskwidget-relay/secrets/apns.p8`, mounted
   read-only at `/apns`; key id / team / topic in `/mnt/user/appdata/mailhub/apns.env` (not in the repo); without
   them pushes are off (log: "push: no APNs key configured").
-- Tests: `tools/push_test.py` (after `test_reset.sh` + `api_test.py`), 19 checks; the TEST instance runs with
+- **Mail moved to Junk after its push (2026-12-16):** Outlook moved two UPS notices to Junk ~70 s after delivery
+  (its own headers said SCL 1, not spam), after their push. Each new-mail push now has an `apns-collapse-id`
+  (`new-<first id>`), remembered by Message-ID for an hour. A new row in Junk is mail moved by the provider or
+  another app (MailHub's own moves keep their row, `_relocate`), so `imap_sync._arrived_in_junk` replaces that
+  push quietly (`interruption-level: passive`, no sound; `junked`, `provider`, `message` in the payload; the
+  extension names it) and, in the spam trial, sets the provider's verdict to junk within an hour of arrival
+  (`spam.provider_moved_to_junk`), so a mail MailHub calls Inbox shows in Screening. Mail leaving the Inbox makes
+  Junk sync at once.
+- Tests: `tools/push_test.py` (after `test_reset.sh` + `api_test.py`), 35 checks (incl. a provider move to Junk); the TEST instance runs with
   `MAILHUB_APNS_MEMORY=1` (pushes recorded, `GET /api/push/test-sent`). Passed 2026-12-16. The Swift code has
   no local compiler (no Mac): the TestFlight run is its compile check. First build: 1.0 (2), uploaded 2026-12-16
   (run started by hand: the force-push of the rewritten history triggered no workflow). Server deployed with

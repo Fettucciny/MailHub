@@ -93,6 +93,9 @@ class Apns:
         return "error"
 
 
+RECENT_S = 3600   # how long a new-mail push can still be replaced when its mail moves to Junk
+
+
 class Pusher:
     """Watches the hub's events; sends new-mail and badge pushes to each user's registered iPhones."""
 
@@ -109,6 +112,7 @@ class Pusher:
         self._badge_sent: dict[int, int] = {}      # user id -> badge last pushed
         self._badge_due: dict[int, float] = {}     # user id -> when to look again
         self._badge_at: dict[int, float] = {}      # user id -> when a badge-only push last went out
+        self._recent: dict[tuple[int, str], dict] = {}  # (user, Message-ID) -> the new-mail push that announced it
         self._lock = threading.Lock()
         self._marks: list[threading.Event] = []
         if self.apns.enabled:
@@ -154,6 +158,7 @@ class Pusher:
         kind = event.get("type")
         if kind == "new":
             self._queue.put(("new", user_id, event))
+
         elif kind in ("folder", "folders"):
             with self._lock:  # a burst of folder events -> one look, at most every BADGE_GAP_S
                 when = max(time.time() + 3, self._badge_at.get(user_id, 0) + BADGE_GAP_S)
@@ -175,7 +180,7 @@ class Pusher:
                 item = "tick"
             try:
                 if isinstance(item, tuple):
-                    self._new(item[1], item[2])
+                    (self._junked if item[0] == "junked" else self._new)(item[1], item[2])
                 self._badges()  # after every item too: a steady stream of items must not starve the badge
                 if item is None and self._marks:
                     self._marks.pop(0).set()
@@ -215,10 +220,65 @@ class Pusher:
             aps["interruption-level"] = "time-sensitive"
             aps["relevance-score"] = 1.0
         payload = {"aps": aps, "ids": ids, "count": count}
-        if self._send_all(user_id, payload, 10, None, f"{count} new" + (" (time-sensitive)" if urgent else "")):
+        collapse = f"new-{ids[0]}" if ids else None   # lets a later push replace this one (_junked)
+        if self._send_all(user_id, payload, 10, collapse, f"{count} new" + (" (time-sensitive)" if urgent else "")):
             with self._lock:
                 self._badge_sent[user_id] = badge
                 self._badge_due.pop(user_id, None)
+            if collapse:
+                self._remember(user_id, ids, count, collapse)
+
+    def _remember(self, user_id: int, ids: list[int], count: int, collapse: str) -> None:
+        marks = ",".join("?" * len(ids))
+        rows = self.db.q(f"SELECT id, msgid FROM messages WHERE id IN ({marks}) AND msgid IS NOT NULL", ids)
+        sent = {"collapse": collapse, "ids": list(ids), "count": count, "msgid": {r["id"]: r["msgid"] for r in rows},
+                "junked": {}, "at": time.time()}
+        with self._lock:
+            now = time.time()
+            for k in [k for k, v in self._recent.items() if now - v["at"] > RECENT_S]:
+                del self._recent[k]
+            for r in rows:
+                self._recent[(user_id, r["msgid"])] = sent
+
+    # ------------------------------------------------------------------ mail moved to Junk after its push
+    def moved_to_junk(self, user_id: int, provider: str, items: list[tuple[int, str]]) -> None:
+        """New rows in Junk (imap_sync._arrived_in_junk): if a push announced any of them, replace it."""
+        if not self.apns.enabled:
+            return
+        with self._lock:
+            hit = [(i, m) for i, m in items if (user_id, m) in self._recent]
+        if hit:
+            self._queue.put(("junked", user_id, {"provider": provider, "items": hit}))
+
+    def _junked(self, user_id: int, event: dict) -> None:
+        """Replaces the push that announced mail which then went to Junk (Outlook's filter acting a minute late):
+        quietly, with the mail's place now, so the notification doesn't point at mail the Inbox doesn't have."""
+        touched = []
+        with self._lock:
+            for new_id, msgid in event.get("items") or []:
+                sent = self._recent.get((user_id, msgid))
+                if sent is not None and time.time() - sent["at"] <= RECENT_S:
+                    sent["junked"][msgid] = new_id
+                    if sent not in touched:
+                        touched.append(sent)
+        provider = event.get("provider") or "your provider"
+        for sent in touched:
+            left = [i for i in sent["ids"] if sent["msgid"].get(i) not in sent["junked"]]
+            moved = list(sent["junked"].values())
+            badge = self.unread(user_id)
+            aps = {"badge": badge, "mutable-content": 1, "thread-id": "mail", "interruption-level": "passive"}
+            if left:   # some of what it announced is still in the Inbox: announce those, quietly
+                n = max(len(left), sent["count"] - len(moved))
+                aps["alert"] = {"title": "MailHub", "body": "New mail" if n == 1 else f"{n} new messages"}
+                payload = {"aps": aps, "ids": left, "count": n}
+            else:
+                n = len(moved)
+                aps["alert"] = {"title": "MailHub", "body": (f"Moved to Junk in {provider}" if n == 1 else
+                                                             f"{n} new messages were moved to Junk in {provider}")}
+                payload = {"aps": aps, "junked": moved[:5], "provider": provider}
+                if n == 1:
+                    payload["message"] = moved[0]   # a tap opens it where it is now
+            self._send_all(user_id, payload, 10, sent["collapse"], f"replaced: {len(moved)} moved to junk")
 
     def _badges(self) -> None:
         now = time.time()

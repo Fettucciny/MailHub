@@ -316,6 +316,9 @@ class AccountWorker(threading.Thread):
         changed = bool(gone)
         if gone:
             self._forget(gone)
+            if f["special"] == "inbox":   # gone from the Inbox: look in Junk now, not in 3 minutes (_arrived_in_junk)
+                for j in self.db.q("SELECT id FROM folders WHERE account_id=? AND special='junk'", (self.account_id,)):
+                    self.due[j["id"]] = 0
         new = sorted(uids - set(existing), reverse=True)
         a = self.acct
         new_ids: list[int] = []
@@ -379,6 +382,7 @@ class AccountWorker(threading.Thread):
                          int(imapclient.SEEN in fl), int(imapclient.FLAGGED in fl), int(imapclient.ANSWERED in fl),
                          h["has_att"], h["list_unsub"], h["auth_pass"], time.time()))
         ids = []
+        msgids = []
         with self.db.tx() as cx:
             for r in rows:
                 cur = cx.execute(
@@ -387,11 +391,30 @@ class AccountWorker(threading.Thread):
                     "auth_pass, added) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", r)
                 if cur.rowcount:
                     ids.append(cur.lastrowid)
+                    msgids.append(r[3])
                     cx.execute("INSERT INTO msg_fts(rowid, subject, sender, body) VALUES(?,?,?,?)",
                                (cur.lastrowid, r[4], f"{r[5]} {r[6]}", ""))
         if notify and f["special"] == "inbox" and ids:
             self.pending_new += ids  # announced after the spam check (_announce_new)
+        if notify and f["special"] == "junk" and ids:
+            self._arrived_in_junk([(i, m) for i, m in zip(ids, msgids) if m])
         return ids
+
+    def _arrived_in_junk(self, items: list[tuple[int, str]]) -> None:
+        """New rows in Junk. MailHub's own moves keep their row (_relocate), so a new row whose mail was in the
+        Inbox a moment ago was moved by the provider or another mail app: Outlook moved two UPS notices to Junk
+        a minute after they arrived (2026-12-16), after their push had gone out and before anything showed them."""
+        if not items:
+            return
+        user_id = self.acct["user_id"]
+        try:
+            self.app.spam.provider_moved_to_junk(self.account_id, items)
+        except Exception:  # noqa: BLE001
+            log.exception("trial: couldn't note mail moved to junk")
+        try:
+            self.app.pusher.moved_to_junk(user_id, self.app.spam.provider_name(self.acct), items)
+        except Exception:  # noqa: BLE001
+            log.exception("push: couldn't update a push for mail moved to junk")
 
     def _announce_new(self) -> None:
         ids, self.pending_new = self.pending_new, []

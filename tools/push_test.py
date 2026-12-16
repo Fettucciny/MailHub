@@ -8,6 +8,8 @@ summary endpoint (her own mail only), the badge following reads, dead tokens dro
 """
 import http.cookiejar
 import json
+import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -143,6 +145,59 @@ chat = push_for("Photos from the weekend", "<p>Hi! Here are the photos from Satu
                 "when you get a chance.</p>")
 check("ordinary personal mail is not time-sensitive", chat and "interruption-level" not in chat["payload"]["aps"],
       chat and chat["payload"]["aps"])
+
+# mail the provider moves to Junk a minute after its push (2026-12-16: Outlook did this to two UPS notices)
+SSH = ["ssh", "-i", os.path.expanduser("~/.ssh/deskwidget_unraid"), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+       "-o", "UserKnownHostsFile=" + os.path.expanduser("~/.ssh/deskwidget_known_hosts"), "root@192.168.50.10"]
+MOVE = """
+import imaplib, ssl, sys
+ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+c = imaplib.IMAP4_SSL("172.17.0.1", 3993, ssl_context=ctx); c.login("alice@test.local", "alicepw1")
+c.select("INBOX"); typ, d = c.uid("SEARCH", None, "SUBJECT", chr(34) + sys.argv[1] + chr(34))
+for u in d[0].split():
+    c.uid("COPY", u, "Junk"); c.uid("STORE", u, "+FLAGS", "(\\\\Deleted)")
+c.expunge(); print("moved", len(d[0].split()))
+"""
+
+
+def provider_moves_to_junk(subj):
+    p = subprocess.run(SSH + [f"docker exec -i MailHub-Test python - '{subj}'"], input=MOVE.encode(),
+                       capture_output=True, timeout=120, creationflags=0x08000000)
+    return (p.stdout + p.stderr).decode(errors="replace").strip()
+
+
+def trial_items(show="all"):
+    return a.req("GET", f"/api/spam?show={show}")[1].get("trial", {}).get("items", [])
+
+
+a.req("PATCH", "/api/me", {"spam_mode": "trial"})
+subj = f"Package arriving today {time.time():.0f}"
+first = push_for(subj, "<p>Your package is scheduled for delivery today between 2 and 6 PM.</p>")
+check("delivery notice pushed", first is not None)
+if first:
+    mid = first["payload"]["ids"][0]
+    check("new-mail push can be replaced later", bool(first.get("collapse_id")), first)
+    v = wait_for(lambda: next((v for v in trial_items() if v["message_id"] == mid and v["verdict"]), None), 90, 2)
+    check("trial: MailHub says Inbox, provider Inbox", v and v["verdict"] == "inbox" and v["provider"] == "inbox", v)
+    n = len(sent(a))
+    out = provider_moves_to_junk(subj)
+    check("provider moved it to Junk (IMAP, outside MailHub)", out.startswith("moved 1"), out)
+    again = wait_for(lambda: next((p for p in sent(a)[n:] if p.get("collapse_id") == first["collapse_id"]), None), 150)
+    check("its push is replaced", again is not None)
+    if again:
+        pl, aps = again["payload"], again["payload"]["aps"]
+        check("replacement says it went to Junk", "Junk" in aps["alert"]["body"] and pl.get("junked"), pl)
+        check("replacement is quiet", "sound" not in aps and aps.get("interruption-level") == "passive", aps)
+        check("replacement carries no subject", subj not in json.dumps(pl), pl)
+        check("a tap opens the mail in Junk", pl.get("message") == pl["junked"][0] != mid, pl)
+        st, r = a.req("GET", f"/api/push/summary?ids={pl['junked'][0]}")
+        check("extension can name the mail in Junk", st == 200 and r["items"] and r["items"][0]["subject"] == subj, r)
+    v = wait_for(lambda: next((v for v in trial_items("disagree") if subj in (v["subject"] or "")), None), 60, 2)
+    check("trial: provider's verdict is now Junk", v and v["provider"] == "junk" and v["verdict"] == "inbox", v)
+    card = next((i for i in a.req("GET", "/api/screening")[1].get("items", [])
+                 if i.get("kind") == "trial" and subj in json.dumps(i)), None)
+    check("it shows in Screening", card is not None, [i.get("kind") for i in a.req("GET", "/api/screening")[1].get("items", [])])
+a.req("PATCH", "/api/me", {"spam_mode": "auto"})
 
 ok = sum(1 for _, v in results if v)
 print(f"\n{ok}/{len(results)} passed")

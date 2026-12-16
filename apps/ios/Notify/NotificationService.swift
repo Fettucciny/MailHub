@@ -13,6 +13,27 @@ final class NotificationService: UNNotificationServiceExtension {
         self.handler = handler
         let content = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
         self.content = content
+        // A push that replaces an earlier one because its mail went to Junk soon after (the server's Pusher._junked)
+        let junked = (request.content.userInfo["junked"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
+        if !junked.isEmpty {
+            let place = "Moved to Junk in " + ((request.content.userInfo["provider"] as? String) ?? "your mail")
+            task = Task {
+                if let summary: PushSummary = try? await SharedStore.get(
+                    "api/push/summary?ids=" + junked.map(String.init).joined(separator: ","), timeout: 20),
+                   !summary.items.isEmpty {
+                    let items = summary.items
+                    if items.count == 1, let m = items.first {
+                        content.title = m.from.isEmpty ? "MailHub" : m.from
+                        content.body = place + (m.subject.isEmpty ? "" : ": " + m.subject)
+                    } else {
+                        content.title = place
+                        content.body = items.prefix(4).map { "\($0.from): \($0.subject)" }.joined(separator: "\n")
+                    }
+                }
+                finish()
+            }
+            return
+        }
         let ids = (request.content.userInfo["ids"] as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? []
         guard !ids.isEmpty else { return finish() }
         if ids.count == 1 { content.userInfo["message"] = ids[0] }

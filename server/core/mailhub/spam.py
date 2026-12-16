@@ -80,6 +80,7 @@ it filed there by mistake. Decide what kind of mail it is:""",
     """You sort the mail that arrives for a person, to keep spam out of their inbox and real mail in it.
 Decide what kind of mail it is:""")
 assert TRIAL_SYSTEM != REVIEW_SYSTEM
+PROVIDER_LATE_S = 3600    # a move to Junk this soon after MailHub noted the mail is the provider's filter, not you
 TRIAL_DAYS = 14           # switching the trial on also judges the last two weeks of Inbox and Junk
 JUDGE_EVERY_S = 60        # the trial's pending verdicts are read this often
 JUDGE_BATCH = 30
@@ -524,6 +525,16 @@ class SpamFilter:
                   (r["account_id"], key, user_id, r["id"], r["subject"], r["from_addr"], r["date"],
                    self._provider_place(r), verdict, "rules" if verdict else None, reason or None,
                    json.dumps(f), time.time()))
+
+    def provider_moved_to_junk(self, account_id: int, items: list[tuple[int, str]]) -> None:
+        """Mail the trial saw in the Inbox that the provider (or another mail app) moved to Junk soon after: the
+        provider's verdict is Junk, so where MailHub said Inbox it shows in Screening as a disagreement. Later
+        moves are taken as the person's own and leave the verdict alone."""
+        since = time.time() - PROVIDER_LATE_S
+        for new_id, msgid in items:
+            if self.db.x("UPDATE verdicts SET provider='junk', message_id=? WHERE account_id=? AND msgid=? "
+                         "AND provider='inbox' AND ts>?", (new_id, account_id, msgid, since)):
+                log.info("trial: message %s was moved to junk after it arrived; provider's verdict is junk", new_id)
 
     def _trial_row(self, v):
         """The mail a verdict is about, as it is now (its row id changes when a provider moves it)."""
