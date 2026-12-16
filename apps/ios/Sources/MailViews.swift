@@ -42,17 +42,52 @@ final class MailStore: ObservableObject {
     func account(_ id: Int) -> Account? { accounts.first { $0.id == id } }
 }
 
+/// The Mail tab: the chosen mailbox's messages (All inboxes at first), and a sidebar to choose another.
 struct MailRoot: View {
     @EnvironmentObject var model: AppModel
     @StateObject private var store = MailStore()
     @State private var path = NavigationPath()
+    @State private var current = Mailbox.allInboxes
+    @State private var sidebar = false
 
     var body: some View {
         NavigationStack(path: $path) {
-            MailboxList()
-                .navigationDestination(for: Mailbox.self) { MessageList(mailbox: $0) }
+            MessageList(mailbox: current, onMenu: { withAnimation(.spring(duration: 0.35)) { sidebar = true } })
+                .id(current.query)
                 .navigationDestination(for: MessageSummary.self) { MessageView(id: $0.id, summary: $0) }
                 .navigationDestination(for: Int.self) { MessageView(id: $0, summary: nil) }
+                .toolbar(sidebar ? .hidden : .visible, for: .tabBar)
+        }
+        .overlay(alignment: .leading) {
+            // swipe in from the left edge to open the sidebar (only on the list, so the back swipe still works)
+            if path.isEmpty && !sidebar {
+                Color.clear.frame(width: 18).contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 12).onEnded { g in
+                        if g.translation.width > 40 { withAnimation(.spring(duration: 0.35)) { sidebar = true } }
+                    })
+            }
+        }
+        .overlay {
+            if sidebar {
+                Color.black.opacity(0.4).ignoresSafeArea()
+                    .onTapGesture { close() }
+                    .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if sidebar {
+                MailSidebar(current: current) { m in
+                    current = m
+                    close()
+                }
+                .containerRelativeFrame(.horizontal) { w, _ in min(330, w * 0.84) }
+                .frame(maxHeight: .infinity)
+                .background(Theme.silk.ignoresSafeArea())
+                .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.12)).frame(width: 0.5).ignoresSafeArea() }
+                .shadow(color: .black.opacity(0.5), radius: 20)
+                .gesture(DragGesture(minimumDistance: 12).onEnded { g in if g.translation.width < -40 { close() } })
+                .transition(.move(edge: .leading))
+            }
         }
         .environmentObject(store)
         .task { await store.load() }
@@ -60,64 +95,58 @@ struct MailRoot: View {
         .onChange(of: model.openMessage) { _, id in
             guard let id else { return }
             model.openMessage = nil
+            sidebar = false
+            current = .allInboxes
             var p = NavigationPath()
-            p.append(Mailbox.combined("inbox", "All inboxes"))
             p.append(id)
             path = p
         }
     }
+
+    private func close() { withAnimation(.spring(duration: 0.35)) { sidebar = false } }
 }
 
-// ------------------------------------------------------------------ mailboxes
-struct MailboxList: View {
+// ------------------------------------------------------------------ sidebar
+/// Every mailbox: All inboxes (drops down to each account's inbox), Unread, Flagged, and each account
+/// (drops down to its folders). Drop-downs start closed.
+struct MailSidebar: View {
     @EnvironmentObject var store: MailStore
-    /// Accounts whose folders are shown; collapsed by default.
+    let current: Mailbox
+    let pick: (Mailbox) -> Void
+    @State private var inboxesOpen = false
     @State private var open: Set<Int> = []
 
     var body: some View {
         List {
             Section {
-                NavigationLink(value: Mailbox.combined("inbox", "All inboxes")) {
-                    MailboxRow(title: "All inboxes", count: store.unreadInboxes) {
-                        Image(systemName: "tray.2.fill").foregroundStyle(.tint)
+                HStack(spacing: 0) {
+                    row(.allInboxes, count: store.unreadInboxes) {
+                        Image(systemName: "tray.2.fill").foregroundStyle(Theme.seal)
                     }
+                    chevron(inboxesOpen) { inboxesOpen.toggle() }
                 }
-                ForEach(store.accounts) { a in
-                    if let inbox = a.inbox {
-                        NavigationLink(value: Mailbox.folder(inbox, a)) {
-                            MailboxRow(title: a.email, count: inbox.unread) {
-                                ProviderIcon(provider: a.provider, size: 22)
-                            }
+                .listRowBackground(current.query == Mailbox.allInboxes.query ? Theme.rowStrong : Theme.row)
+                if inboxesOpen {
+                    ForEach(store.accounts) { a in
+                        if let inbox = a.inbox {
+                            let m = Mailbox.folder(inbox, a)
+                            row(m, count: inbox.unread) { ProviderIcon(provider: a.provider, size: 22) }
+                                .padding(.leading, 18)
+                                .listRowBackground(current.query == m.query ? Theme.rowStrong : Theme.row)
                         }
-                        .padding(.leading, 14)
                     }
                 }
-                NavigationLink(value: Mailbox.combined("unread", "Unread")) {
-                    MailboxRow(title: "Unread", count: 0) {
-                        Image(systemName: "envelope.badge.fill").foregroundStyle(.blue)
+                ForEach([Mailbox.combined("unread", "Unread"), .combined("flagged", "Flagged")], id: \.query) { m in
+                    row(m, count: 0) {
+                        Image(systemName: m.query == "unread" ? "envelope.badge.fill" : "flag.fill")
+                            .foregroundStyle(m.query == "unread" ? Theme.seal : Theme.gold)
                     }
-                }
-                NavigationLink(value: Mailbox.combined("flagged", "Flagged")) {
-                    MailboxRow(title: "Flagged", count: 0) {
-                        Image(systemName: "flag.fill").foregroundStyle(.orange)
-                    }
+                    .listRowBackground(current.query == m.query ? Theme.rowStrong : Theme.row)
                 }
             }
-            .silkRows()
             Section("Accounts") {
                 ForEach(store.accounts) { a in
-                    DisclosureGroup(isExpanded: Binding(
-                        get: { open.contains(a.id) },
-                        set: { on in withAnimation(.smooth) { if on { open.insert(a.id) } else { open.remove(a.id) } } })
-                    ) {
-                        ForEach(a.folders ?? []) { f in
-                            NavigationLink(value: Mailbox.folder(f, a)) {
-                                MailboxRow(title: f.name, count: f.special == "junk" || f.special == "trash" ? 0 : f.unread) {
-                                    Image(systemName: Self.symbol(f.special)).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    } label: {
+                    Button { toggle(a.id) } label: {
                         HStack(spacing: 12) {
                             ProviderIcon(provider: a.provider, size: 26)
                             VStack(alignment: .leading, spacing: 1) {
@@ -129,29 +158,63 @@ struct MailboxList: View {
                             if a.status == "error" {
                                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                             }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(open.contains(a.id) ? 90 : 0))
                         }
                         .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(.smooth) {
-                                if open.contains(a.id) { open.remove(a.id) } else { open.insert(a.id) }
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Theme.row)
+                    if open.contains(a.id) {
+                        ForEach(a.folders ?? []) { f in
+                            let m = Mailbox.folder(f, a)
+                            row(m, title: f.name, count: f.special == "junk" || f.special == "trash" ? 0 : f.unread) {
+                                Image(systemName: Self.symbol(f.special)).foregroundStyle(.secondary)
                             }
+                            .padding(.leading, 18)
+                            .listRowBackground(current.query == m.query ? Theme.rowStrong : Theme.row)
                         }
                     }
                 }
             }
-            .silkRows()
             if let e = store.error {
-                Section { Label(e, systemImage: "wifi.exclamationmark").foregroundStyle(.secondary) }
-                .silkRows()
+                Section { Label(e, systemImage: "wifi.exclamationmark").foregroundStyle(.secondary) }.silkRows()
             }
         }
-        .silkBackground()
-        .overlay {
-            if !store.loaded && store.error == nil { ProgressView() }
+        .scrollContentBackground(.hidden)
+        .safeAreaInset(edge: .top) {
+            Text("Mailboxes").font(.largeTitle.bold())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20).padding(.top, 8)
         }
-        .navigationTitle("Mail")
         .refreshable { await store.load() }
         .animation(.smooth, value: store.accounts)
+        .animation(.smooth, value: inboxesOpen)
+        .animation(.smooth, value: open)
+    }
+
+    private func row<Icon: View>(_ m: Mailbox, title: String? = nil, count: Int,
+                                 @ViewBuilder icon: () -> Icon) -> some View {
+        Button { pick(m) } label: {
+            MailboxRow(title: title ?? m.title, count: count, icon: icon).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func chevron(_ isOpen: Bool, _ action: @escaping () -> Void) -> some View {
+        Button { withAnimation(.smooth) { action() } } label: {
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                .rotationEffect(.degrees(isOpen ? 90 : 0))
+                .frame(width: 36, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggle(_ id: Int) {
+        withAnimation(.smooth) { if open.contains(id) { open.remove(id) } else { open.insert(id) } }
     }
 
     static func symbol(_ special: String?) -> String {
@@ -190,6 +253,8 @@ struct MailboxRow<Icon: View>: View {
 // ------------------------------------------------------------------ message list
 struct MessageList: View {
     let mailbox: Mailbox
+    /// Opens the mailbox sidebar (the button at the top left).
+    var onMenu: (() -> Void)? = nil
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var store: MailStore
     @State private var messages: [MessageSummary] = []
@@ -258,10 +323,20 @@ struct MessageList: View {
         .searchable(text: $searchText, prompt: "Search mail")
         .onSubmit(of: .search) { Task { await search() } }
         .onChange(of: searchText) { _, t in if t.isEmpty { withAnimation(.smooth) { results = nil } } }
-        .refreshable { await load() }
+        .refreshable {
+            async let counts: Void = store.load()
+            await load()
+            await counts
+        }
         .task { await load() }
         .onChange(of: model.mailVersion) { Task { await load() } }
         .toolbar {
+            if let onMenu {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onMenu) { Image(systemName: "sidebar.left") }
+                        .accessibilityLabel("Mailboxes")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { composing = true } label: { Image(systemName: "square.and.pencil") }
             }
@@ -368,6 +443,7 @@ struct MessageList: View {
 }
 
 extension Mailbox {
+    static let allInboxes = Mailbox.combined("inbox", "All inboxes")
     var isCombined: Bool { if case .combined = self { true } else { false } }
     var accountId: Int? { if case .folder(_, let a) = self { a.id } else { nil } }
 }

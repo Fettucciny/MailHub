@@ -11,6 +11,8 @@ enum Theme {
     static let gold = Color(red: 0.86, green: 0.68, blue: 0.40)
     /// List rows and cards: a lighter wash of plum over the silk.
     static let row = Color(red: 0.30, green: 0.16, blue: 0.34).opacity(0.38)
+    /// `row` laid over the silk's plum, opaque: for rows that slide over something (swipe actions).
+    static let rowOpaque = Color(red: 0.17, green: 0.075, blue: 0.21)
     static let rowStrong = Color(red: 0.34, green: 0.18, blue: 0.38).opacity(0.55)
 
     static let silk = LinearGradient(colors: [oxblood, plum, indigo], startPoint: UnitPoint(x: 0.3, y: 0),

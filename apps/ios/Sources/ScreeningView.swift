@@ -14,56 +14,45 @@ struct ScreeningView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            ScrollView {
                 if !shown.isEmpty {
-                    Section {
+                    LazyVStack(spacing: 0) {
                         ForEach(shown) { item in
-                            ScreeningRow(item: item, busy: busy.contains(item.key))
-                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                    if item.state == "open" {
-                                        Button { Task { await act("keep", item) } } label: {
-                                            Label(item.keepLabel, systemImage: "checkmark")
-                                        }
-                                        .tint(.green)
-                                    } else if item.canReopen != false {
-                                        Button { Task { await act("reopen", item) } } label: {
-                                            Label("Undo", systemImage: "arrow.uturn.backward")
-                                        }
-                                        .tint(.gray)
+                            SwipeRow(leading: leadingAction(item), trailing: trailingAction(item)) {
+                                ScreeningRow(item: item, busy: busy.contains(item.key))
+                                    .padding(.horizontal, 16).padding(.vertical, 10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Theme.rowOpaque)
+                            }
+                            .contextMenu {
+                                if let id = item.messageId {
+                                    Button { model.openFromNotification(id) } label: { Label("Open mail", systemImage: "envelope") }
+                                }
+                                if item.state == "open" {
+                                    Button { Task { await act("keep", item) } } label: { Label(item.keepLabel, systemImage: "checkmark") }
+                                    Button { Task { await act("revert", item) } } label: {
+                                        Label(item.revertLabel, systemImage: "arrow.uturn.backward")
                                     }
                                 }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                    if item.state == "open" {
-                                        Button { Task { await act("revert", item) } } label: {
-                                            Label(item.revertLabel, systemImage: "arrow.uturn.backward")
-                                        }
-                                        .tint(.orange)
-                                    } else if item.canReopen != false {
-                                        Button { Task { await act("reopen", item) } } label: {
-                                            Label("Undo", systemImage: "arrow.uturn.backward")
-                                        }
-                                        .tint(.gray)
-                                    }
-                                }
-                                .contextMenu {
-                                    if let id = item.messageId {
-                                        Button { model.openFromNotification(id) } label: { Label("Open mail", systemImage: "envelope") }
-                                    }
-                                    if item.state == "open" {
-                                        Button { Task { await act("keep", item) } } label: { Label(item.keepLabel, systemImage: "checkmark") }
-                                        Button { Task { await act("revert", item) } } label: {
-                                            Label(item.revertLabel, systemImage: "arrow.uturn.backward")
-                                        }
-                                    }
-                                }
+                            }
+                            .transition(.asymmetric(insertion: .opacity, removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))))
+                            if item.id != shown.last?.id {
+                                Rectangle().fill(.white.opacity(0.08)).frame(height: 0.5).padding(.leading, 58)
+                            }
                         }
-                    } footer: {
-                        Text("Swipe right to keep what MailHub did, left to undo it. MailHub learns from both.")
                     }
-                    .silkRows()
+                    .clipShape(.rect(cornerRadius: 18))
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    Text("Swipe right to keep what MailHub did, left to undo it; swipe all the way to do it at once. "
+                         + "You can swipe several at the same time. MailHub learns from both.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .padding(.horizontal, 30).padding(.top, 8).padding(.bottom, 24)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .silkBackground()
+            .background(Theme.silk.ignoresSafeArea())
+            .toolbarBackground(.hidden, for: .navigationBar)
             .overlay {
                 if !loaded && error == nil {
                     ProgressView()
@@ -91,6 +80,26 @@ struct ScreeningView: View {
             .refreshable { await load() }
             .task { await load() }
         }
+    }
+
+    private func leadingAction(_ item: ScreeningItem) -> SwipeAction? {
+        if item.state == "open" {
+            return SwipeAction(label: item.keepLabel, icon: "checkmark", color: .green) { Task { await act("keep", item) } }
+        }
+        return item.canReopen != false ? reopen(item) : nil
+    }
+
+    private func trailingAction(_ item: ScreeningItem) -> SwipeAction? {
+        if item.state == "open" {
+            return SwipeAction(label: item.revertLabel, icon: "arrow.uturn.backward", color: .orange) {
+                Task { await act("revert", item) }
+            }
+        }
+        return item.canReopen != false ? reopen(item) : nil
+    }
+
+    private func reopen(_ item: ScreeningItem) -> SwipeAction {
+        SwipeAction(label: "Undo", icon: "arrow.uturn.backward", color: .gray) { Task { await act("reopen", item) } }
     }
 
     private func load() async {
