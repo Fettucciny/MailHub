@@ -484,7 +484,19 @@ function fitFrame(frame) {
     if (!doc) return;
     if (!doc.querySelector("meta[name=color-scheme]")) doc.documentElement.style.colorScheme = "light";
     doc.documentElement.style.overflowY = "hidden";
-    const fit = () => { frame.style.height = Math.max(200, doc.documentElement.scrollHeight, doc.body?.scrollHeight || 0) + 4 + "px"; };
+    // Measure with the frame collapsed: mail whose height follows the frame's (height:100%, 100vh) would otherwise
+    // grow with every fit, and the ResizeObserver would keep growing it forever.
+    let busy = false;
+    const fit = () => {
+      if (busy) return;
+      busy = true;
+      const keep = $reader.scrollTop;
+      frame.style.height = "200px";
+      const want = Math.max(200, doc.documentElement.scrollHeight, doc.body?.scrollHeight || 0);
+      frame.style.height = want + "px";
+      $reader.scrollTop = keep;
+      requestAnimationFrame(() => { busy = false; });
+    };
     fit();
     doc.querySelectorAll("img").forEach((img) => img.addEventListener("load", fit));
     new ResizeObserver(fit).observe(doc.body || doc.documentElement);
