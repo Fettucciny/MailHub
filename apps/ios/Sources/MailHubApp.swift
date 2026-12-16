@@ -180,11 +180,34 @@ struct RootView: View {
     }
 }
 
-/// The tab bar: on iOS 26 a TabView draws Liquid Glass tabs by itself; it shrinks while you scroll down.
+/// The tabs. On flat iPhones and the iPhone Duo's outer screen: a TabView, which on iOS 26 draws Liquid Glass tabs
+/// by itself and shrinks them while you scroll down. On the Duo's inner screen: a side bar on the right
+/// (`ScreenLayout.swift`). Folding or unfolding switches between the two.
 struct MainTabs: View {
     @EnvironmentObject var model: AppModel
+    @State private var screen: ScreenKind?
 
     var body: some View {
+        ZStack {
+            switch screen {
+            case .foldInner: SideBarTabs()
+            case .phone: tabBar
+            case nil: Theme.silk.ignoresSafeArea()   // the first layout pass, before the size is known
+            }
+        }
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { screen = ScreenKind.of(geo.size) }
+                    .onChange(of: geo.size) { _, size in
+                        let kind = ScreenKind.of(size)
+                        if kind != screen { screen = kind }
+                    }
+            }
+        }
+    }
+
+    private var tabBar: some View {
         TabView(selection: $model.tab) {
             Tab("Mail", systemImage: "envelope", value: AppTab.mail) {
                 MailRoot()

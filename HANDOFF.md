@@ -268,6 +268,12 @@ no sender or subject).
   - `Sources/WebContainer.swift`: the WKWebView on the server's GUI (bridge `webkit.messageHandlers.mailhub`:
     `notify`, `badge`, `open`, `changeServer`, `askNotifications`; `window.MailHubNative = {platform: 'ios'}`;
     sends `mailhub-resume`). A notification tapped before the page exists opens `#m=<id>` directly.
+  - `Sources/ScreenLayout.swift` (2026-12-16, the user's iPhone Duo): flat iPhones and the Duo's *outer* screen
+    (466 × 678 pt) keep the Liquid Glass TabView; the Duo's *inner* screen (7.6", ~626–670 pt on the short side)
+    gets the tabs as a Liquid Glass side bar on the right (`SideBarTabs`, all four pages kept alive in a ZStack,
+    `safeAreaInset(.trailing)`). `MainTabs` decides by the window's short side ≥ 560 pt on a phone (flat iPhones
+    are ≤ 440), re-checked on every size change, so folding/unfolding switches (the pages reload then). Not yet
+    seen on the phone.
   - `Notify/NotificationService.swift`: rewrites "New mail" with sender and subject from `GET /api/push/summary?ids=`.
   - `Sources/Refresh.swift`: `BGAppRefreshTask` fallback; with pushes active it only keeps the badge.
 - CI: `.github/workflows/ios.yml` (runner `xcode-27`, as in the Companion) signs with the team's distribution
