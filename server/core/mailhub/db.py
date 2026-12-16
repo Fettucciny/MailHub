@@ -69,6 +69,8 @@ CREATE INDEX IF NOT EXISTS cal_feedback_user ON cal_feedback(user_id);
 CREATE TABLE IF NOT EXISTS push_devices (
   token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, environment TEXT NOT NULL, session TEXT,
   created REAL NOT NULL, last_ok REAL);
+CREATE TABLE IF NOT EXISTS screening_reviewed (
+  user_id INTEGER NOT NULL, key TEXT NOT NULL, action TEXT NOT NULL, ts REAL NOT NULL, PRIMARY KEY(user_id, key));
 """
 
 

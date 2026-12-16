@@ -1,0 +1,273 @@
+import QuickLook
+import SafariServices
+import SwiftUI
+import WebKit
+
+/// One message: header, the body exactly as the server renders it (its own sanitised HTML page, in a web view),
+/// attachments, and a bottom bar of actions.
+struct MessageView: View {
+    let id: Int
+    let summary: MessageSummary?
+    @EnvironmentObject var store: MailStore
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var detail: MessageDetail?
+    @State private var error: String?
+    @State private var bodyHeight: CGFloat = 120
+    @State private var bodyReady = false
+    @State private var compose: ComposeView.Draft?
+    @State private var preview: URL?
+    @State private var showDetails = false
+    @State private var working = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                header
+                if let reasons = detail?.riskReasons, !reasons.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("This message looks suspicious", systemImage: "exclamationmark.shield.fill").bold()
+                        ForEach(reasons, id: \.self) { Text("• " + $0).font(.footnote) }
+                    }
+                    .foregroundStyle(.red)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.red.opacity(0.08), in: .rect(cornerRadius: 12))
+                    .padding(.horizontal)
+                }
+                if let atts = detail?.attachments, !atts.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(atts, id: \.index) { a in
+                                Button { Task { await open(a) } } label: {
+                                    Label(a.name ?? "Attachment", systemImage: "doc")
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 12).padding(.vertical, 8)
+                                        .glassEffect(.regular.interactive(), in: .capsule)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                    .transition(.opacity)
+                }
+                Divider().padding(.horizontal)
+                MailBody(messageId: id, height: $bodyHeight, ready: $bodyReady)
+                    .frame(height: bodyHeight)
+                    .opacity(bodyReady ? 1 : 0)
+                    .overlay(alignment: .top) { if !bodyReady { ProgressView().padding(.top, 30) } }
+                    .animation(.smooth(duration: 0.3), value: bodyReady)
+            }
+            .padding(.vertical)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .bottomBar) {
+                Button { Task { await act("archive", leave: true) } } label: { Image(systemName: "archivebox") }
+                Button { Task { await act("delete", leave: true) } } label: { Image(systemName: "trash") }
+                Button { Task { await toggleFlag() } } label: {
+                    Image(systemName: detail?.flagged == true ? "flag.fill" : "flag")
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                Menu {
+                    Button { Task { await act("unread", leave: true) } } label: { Label("Mark as unread", systemImage: "envelope.badge") }
+                    Button { Task { await act(detail?.folderSpecial == "junk" ? "notspam" : "spam", leave: true) } } label: {
+                        detail?.folderSpecial == "junk" ? Label("Not junk", systemImage: "tray.and.arrow.up")
+                                                        : Label("Move to Junk", systemImage: "xmark.bin")
+                    }
+                } label: { Image(systemName: "ellipsis.circle") }
+                Spacer()
+                Menu {
+                    Button { compose = .reply(id, all: false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                    Button { compose = .reply(id, all: true) } label: { Label("Reply all", systemImage: "arrowshape.turn.up.left.2") }
+                    Button { compose = .forward(id) } label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
+                } label: {
+                    Image(systemName: "arrowshape.turn.up.left")
+                } primaryAction: {
+                    compose = .reply(id, all: false)
+                }
+            }
+        }
+        .sheet(item: $compose) { ComposeView(draft: $0) }
+        .quickLookPreview($preview)
+        .disabled(working)
+        .task { await load() }
+    }
+
+    @ViewBuilder private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(detail?.subject ?? summary?.subject ?? "")
+                .font(.title3.bold())
+                .textSelection(.enabled)
+            HStack(alignment: .top, spacing: 10) {
+                Avatar(name: detail?.sender ?? summary?.sender ?? "")
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(detail?.sender ?? summary?.sender ?? "").font(.headline).lineLimit(1)
+                        Spacer()
+                        if let d = detail?.date ?? summary?.date {
+                            Text(Date(timeIntervalSince1970: d).formatted(date: .abbreviated, time: .shortened))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Button {
+                        withAnimation(.smooth) { showDetails.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(showDetails ? (detail?.from ?? "") : "to " + (detail?.to.map(\.display).joined(separator: ", ") ?? ""))
+                                .lineLimit(showDetails ? nil : 1)
+                            Image(systemName: "chevron.down").rotationEffect(.degrees(showDetails ? 180 : 0))
+                        }
+                        .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    if showDetails, let d = detail {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("To: " + d.to.map { "\($0.display) <\($0.email)>" }.joined(separator: ", "))
+                            if let cc = d.cc, !cc.isEmpty { Text("Cc: " + cc.map(\.email).joined(separator: ", ")) }
+                            if let acc = d.accountEmail { Text("Account: \(acc) · \(d.folderName ?? "")") }
+                        }
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    private func load() async {
+        do {
+            let d = try await API.get("api/messages/\(id)", as: MessageDetail.self)
+            withAnimation(.smooth) { detail = d }
+            if !d.seen {
+                try? await API.send("POST", "api/actions", ["action": "read", "ids": [id]])
+                model.mailChanged()
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func act(_ action: String, leave: Bool) async {
+        working = true
+        defer { working = false }
+        do {
+            try await API.send("POST", "api/actions", ["action": action, "ids": [id]])
+            model.mailChanged()
+            if leave { dismiss() }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func toggleFlag() async {
+        guard let on = detail.map({ !$0.flagged }) else { return }
+        withAnimation(.smooth) { detail?.flagged = on }
+        if (try? await API.send("POST", "api/actions", ["action": on ? "flag" : "unflag", "ids": [id]])) == nil {
+            withAnimation(.smooth) { detail?.flagged = !on }
+        } else {
+            model.mailChanged()
+        }
+    }
+
+    private func open(_ a: Attachment) async {
+        do {
+            let data = try await API.request("GET", "api/messages/\(id)/att/\(a.index)")
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("att-\(id)-\(a.index)")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let name = (a.name ?? "attachment").replacingOccurrences(of: "/", with: "_")
+            let url = dir.appendingPathComponent(name)
+            try data.write(to: url)
+            preview = url
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct Avatar: View {
+    let name: String
+    var body: some View {
+        let initial = name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "?"
+        let hue = Double(name.unicodeScalars.reduce(0) { ($0 * 31 &+ Int($1.value)) % 360 }) / 360
+        Text(initial)
+            .font(.headline)
+            .foregroundStyle(.white)
+            .frame(width: 38, height: 38)
+            .background(Circle().fill(Color(hue: hue, saturation: 0.45, brightness: 0.75).gradient))
+    }
+}
+
+/// The server's rendering of the body (`/api/messages/{id}/body`), sized to its content; links open in Safari.
+struct MailBody: UIViewRepresentable {
+    let messageId: Int
+    @Binding var height: CGFloat
+    @Binding var ready: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.dataDetectorTypes = [.link, .phoneNumber, .address, .calendarEvent]
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.isScrollEnabled = false
+        web.scrollView.bounces = false
+        web.navigationDelegate = context.coordinator
+        context.coordinator.observe(web)
+        if let url = API.url("api/messages/\(messageId)/body") {
+            Task { @MainActor in
+                await API.installCookie()
+                web.load(URLRequest(url: url))
+            }
+        }
+        return web
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let parent: MailBody
+        private var watch: NSKeyValueObservation?
+
+        init(_ parent: MailBody) { self.parent = parent }
+
+        func observe(_ web: WKWebView) {
+            watch = web.scrollView.observe(\.contentSize, options: [.new]) { [weak self] sv, _ in
+                let h = sv.contentSize.height
+                Task { @MainActor in
+                    guard let self, h > 0, abs(self.parent.height - h) > 1 else { return }
+                    self.parent.height = h
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            Task { @MainActor in self.parent.ready = true }
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard action.navigationType == .linkActivated, let url = action.request.url else { return .allow }
+            await MainActor.run {
+                if ["http", "https"].contains(url.scheme ?? "") {
+                    let vc = SFSafariViewController(url: url)
+                    UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?
+                        .rootViewController?.topMost.present(vc, animated: true)
+                } else {
+                    UIApplication.shared.open(url)
+                }
+            }
+            return .cancel
+        }
+    }
+}
+
+extension UIViewController {
+    var topMost: UIViewController { presentedViewController?.topMost ?? self }
+}

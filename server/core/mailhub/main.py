@@ -33,6 +33,7 @@ from .calview import CalendarView
 from .contacts import Contacts
 from .relay import Offline, Relay
 from .push import Pusher
+from .screening import Screening
 from .events import CalendarAgent, Suspicious, Unavailable
 from .tb_sync import Bridge, BridgeDown, BridgeError, ThunderbirdWorker
 
@@ -84,6 +85,7 @@ class MailHub:
         self.contacts = Contacts(self.db)
         self.relay = Relay()
         self.pusher = Pusher(self.db)
+        self.screening = Screening(self)
         self.hub.listeners.append(self.pusher.on_event)
         self.ms_flows: dict[str, dict] = {}
         self.parsed: OrderedDict[int, mime.Parsed] = OrderedDict()
@@ -1429,7 +1431,11 @@ async def spam_undo(request):
     hub: MailHub = request.app["hub"]
     u = user_of(request)
     b = await request.json()
-    row = hub.db.one("SELECT * FROM spam_log WHERE id=? AND user_id=?", (int(b["log_id"]), u["id"]))
+    return await _spam_undo(hub, u, int(b["log_id"]))
+
+
+async def _spam_undo(hub: MailHub, u, log_id: int):
+    row = hub.db.one("SELECT * FROM spam_log WHERE id=? AND user_id=?", (log_id, u["id"]))
     if row is None or row["undone"]:
         return jerr(404, "nothing to undo")
     m = hub.db.one("SELECT id, account_id, msgid FROM messages WHERE id=?", (row["message_id"],))
@@ -1445,6 +1451,53 @@ async def spam_undo(request):
     hub.spam.label(u["id"], [m["id"]], row["action"] == "rescue")
     hub.db.x("UPDATE spam_log SET undone=1 WHERE id=?", (row["id"],))
     hub.db.x("UPDATE messages SET spam_note=NULL WHERE id=?", (m["id"],))
+    return web.json_response({"ok": True})
+
+
+# ====================================================================== screening (screening.py)
+@routes.get("/api/screening")
+async def screening_list(request):
+    """MailHub's recent automatic decisions (spam moves, calendar additions, trial disagreements)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    days = float(request.query.get("days", 14))
+    return web.json_response(await asyncio.to_thread(hub.screening.items, u["id"], days))
+
+
+@routes.post("/api/screening/{action}")
+async def screening_act(request):
+    """{"key"}: keep (it was right), revert (undo what MailHub did, and learn) or reopen (undo a swipe)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    action = request.match_info["action"]
+    key = str((await request.json()).get("key") or "")
+    kind, _, ref = key.partition(":")
+    try:
+        if action == "keep":
+            await asyncio.to_thread(hub.screening.keep, u["id"], key)
+        elif action == "reopen":
+            await asyncio.to_thread(hub.screening.reopen, u["id"], key)
+        elif action == "revert":
+            if kind == "spam" and ref.isdigit():
+                resp = await _spam_undo(hub, u, int(ref))
+                if resp.status != 200:
+                    return resp
+            elif kind == "cal" and ref.isdigit():
+                await asyncio.to_thread(hub.calendar.mark_irrelevant, u["id"], int(ref))
+            elif kind == "trial":
+                aid, _, msgid = ref.partition(":")
+                if not hub.spam.trial_feedback(u["id"], int(aid), msgid, "provider"):
+                    return jerr(404, "not found")
+            else:
+                return jerr(400, "unknown item")
+            hub.db.x("INSERT OR REPLACE INTO screening_reviewed(user_id, key, action, ts) VALUES(?,?,?,?)",
+                     (u["id"], key, "revert", time.time()))
+        else:
+            return jerr(400, "unknown action")
+    except KeyError:
+        return jerr(404, "not found")
+    except CalDAVError as e:
+        return jerr(502, str(e))
     return web.json_response({"ok": True})
 
 

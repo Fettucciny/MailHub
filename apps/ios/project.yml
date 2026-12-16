@@ -4,7 +4,7 @@ name: MailHub
 options:
   bundleIdPrefix: com.fettucciny
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 settings:
   base:
