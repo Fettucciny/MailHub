@@ -1126,7 +1126,7 @@ const refreshSoon = debounce(() => { loadFolders(); if (!S.search) loadList(); }
 function connectEvents() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   ws = new WebSocket(`${proto}//${location.host}/api/events`);
-  ws.onopen = () => { wsRetry = 1000; };
+  ws.onopen = () => { if (wsRetry > 1000) checkBuild(); wsRetry = 1000; }; // a reconnect: maybe the server was updated
   ws.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.type === "new") notify(ev);
@@ -1155,6 +1155,23 @@ function resume() {
   if (!S.me || !$shell) return;
   if (!ws || ws.readyState !== WebSocket.OPEN) { try { ws?.close(); } catch { /* already closed */ } connectEvents(); }
   refreshSoon();
+  checkBuild();
+}
+
+// The Windows app keeps its page open for days (closing it hides it to the tray), so after a deploy it would
+// go on running the old GUI: compare with what the server serves now and reload, or offer to while you write.
+const LOADED_BUILD = document.querySelector('meta[name="mailhub-build"]')?.content || "";
+let buildToast = null;
+async function checkBuild() {
+  if (!LOADED_BUILD) return;
+  let now;
+  try { now = (await (await fetch("/api/state", { credentials: "same-origin" })).json()).build; } catch { return; }
+  if (!now || now === LOADED_BUILD) return;
+  if (!document.querySelector(".overlay")) { location.reload(); return; }
+  if (buildToast?.isConnected) return;
+  buildToast = h("div", { class: "toast" }, h("span", {}, "MailHub was updated"),
+    h("button", { onclick: () => location.reload() }, "Reload"));
+  document.getElementById("toasts").append(buildToast);
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") resume(); });
 window.addEventListener("mailhub-resume", resume);

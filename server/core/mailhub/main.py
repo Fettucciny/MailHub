@@ -235,6 +235,7 @@ async def state(request):
         "user": None if u is None else {"id": u["id"], "username": u["username"], "display": u["display"],
                                          "is_admin": bool(u["is_admin"]), "spam_mode": u["spam_mode"]},
         "ms_configured": bool(hub.db.get_setting("ms_client_id")),
+        "build": web_build(),
         "presets": {k: {kk: v[kk] for kk in ("label", "kind", "secret_label", "help", "help_url") if kk in v}
                     for k, v in PRESETS.items()
                     if not v.get("admin_only") or (u is not None and u["is_admin"])},
@@ -1411,6 +1412,11 @@ async def health(request):
     return web.json_response({"ok": True})
 
 
+def web_build() -> str:
+    """Which version of the web GUI this server serves (the pages compare it to their own and reload)."""
+    return "-".join(str(int(os.path.getmtime(os.path.join(WEB, n)))) for n in ("app.js", "style.css"))
+
+
 @routes.get("/")
 async def index(request):
     """The page, with ?v=<file time> on its script and style: a new deploy gets new URLs, so no browser or app
@@ -1420,6 +1426,7 @@ async def index(request):
     for name in ("app.js", "style.css"):
         v = int(os.path.getmtime(os.path.join(WEB, name)))
         html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={v}"')
+    html = html.replace("</head>", f'<meta name="mailhub-build" content="{web_build()}"></head>', 1)
     return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
