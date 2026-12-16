@@ -40,7 +40,9 @@ of a `NavigationStack` into the bar below the camera on the right. The app's job
 ## Rule 2: the outer screen is a flat iPhone
 
 Nothing Duo-specific happens on the outer screen: the Liquid Glass tab bar at the bottom (it shrinks while you
-scroll down), toolbars at the top and bottom as on any iPhone. Test a change at 393 pt wide (a regular iPhone) and
+scroll down), toolbars at the top and bottom as on any iPhone. A screen with its own bottom toolbar (an open
+mail) hides the tab bar while it's shown (`.toolbar(.hidden, for: .tabBar)`), as Apple Mail does: otherwise the
+floating tab bar covers the toolbar's buttons (it did, until 2026-12-16). Test a change at 393 pt wide (a regular iPhone) and
 at 466 × 678 pt.
 
 ## Rule 3: keep content clear of the bar, the camera and the fold

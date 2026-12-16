@@ -66,6 +66,10 @@ struct MessageView: View {
         }
         .silkBackground()
         .navigationBarTitleDisplayMode(.inline)
+        // An open mail has its own bottom toolbar: the tab bar goes away while it's shown (as in Apple Mail), or the
+        // floating tab bar covers Archive, Delete, More and Reply. On the iPhone Duo's inner screen these buttons go
+        // into the bar below the camera instead.
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .bottomBar) {
                 Button { Task { await act("archive", leave: true) } } label: { Label("Archive", systemImage: "archivebox") }
