@@ -216,6 +216,8 @@ async def auth_mw(request, handler):
         return jerr(500, f"{type(e).__name__}: {e}")
     if request.path.startswith("/api/") and not isinstance(resp, web.WebSocketResponse):
         resp.headers.setdefault("Cache-Control", "no-store")
+    elif request.path.startswith("/static/"):
+        resp.headers.setdefault("Cache-Control", "no-cache")  # always ask; unchanged files cost a 304
     return resp
 
 
@@ -1411,9 +1413,14 @@ async def health(request):
 
 @routes.get("/")
 async def index(request):
-    resp = web.FileResponse(os.path.join(WEB, "index.html"))
-    resp.headers["Cache-Control"] = "no-cache"
-    return resp
+    """The page, with ?v=<file time> on its script and style: a new deploy gets new URLs, so no browser or app
+    keeps running an old copy (2026-12-15: the Windows app kept an old app.js after a deploy)."""
+    with open(os.path.join(WEB, "index.html"), encoding="utf-8") as fh:
+        html = fh.read()
+    for name in ("app.js", "style.css"):
+        v = int(os.path.getmtime(os.path.join(WEB, name)))
+        html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={v}"')
+    return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
 @web.middleware
