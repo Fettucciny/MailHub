@@ -41,6 +41,7 @@ targets:
       properties:
         aps-environment: $(APS_ENVIRONMENT)
         com.apple.security.application-groups: [group.com.fettucciny.mailhub]
+        com.apple.developer.usernotifications.time-sensitive: true
     info:
       path: Sources/Info.plist
       properties:
