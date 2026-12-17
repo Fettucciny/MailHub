@@ -271,35 +271,33 @@ struct MessageList: View {
     @State private var results: [MessageSummary]?
 
     private var shown: [MessageSummary] { results ?? messages }
+    /// How far (a fraction of the row's width) a swipe must go to read or archive at once.
+    static let fullSwipe: CGFloat = 0.3
 
     var body: some View {
         List {
             ForEach(shown) { m in
-                NavigationLink(value: m) {
+                // Our own swipe row, not `swipeActions`: the system's full swipe can't be made shorter, and the user
+                // wanted Read and Archive to take a shorter swipe (a third of the row's width).
+                SwipeRow(leading: SwipeAction(label: m.seen ? "Unread" : "Read", icon: m.seen ? "envelope.badge" : "envelope.open",
+                                              color: .blue) { Task { await setSeen(m, !m.seen) } },
+                         trailing: SwipeAction(label: "Archive", icon: "archivebox", color: .green) { Task { await archive(m) } },
+                         fullFraction: Self.fullSwipe,
+                         onTap: { model.mailPath.append(m) }) {
                     MessageRow(message: m, account: mailbox.isCombined ? store.account(m.accountId) : nil)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    Button {
-                        Task { await setSeen(m, !m.seen) }
-                    } label: {
-                        Label(m.seen ? "Unread" : "Read", systemImage: m.seen ? "envelope.badge" : "envelope.open")
+                .contextMenu {
+                    Button { Task { await setSeen(m, !m.seen) } } label: {
+                        Label(m.seen ? "Mark as unread" : "Mark as read", systemImage: m.seen ? "envelope.badge" : "envelope.open")
                     }
-                    .tint(.blue)
-                }
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button {
-                        Task { await archive(m) }
-                    } label: {
-                        Label("Archive", systemImage: "archivebox")
-                    }
-                    .tint(.green)
-                    Button {
-                        Task { await flag(m) }
-                    } label: {
+                    Button { Task { await flag(m) } } label: {
                         Label(m.flagged ? "Unflag" : "Flag", systemImage: m.flagged ? "flag.slash" : "flag")
                     }
-                    .tint(.orange)
+                    Button { Task { await archive(m) } } label: { Label("Archive", systemImage: "archivebox") }
                 }
+                .listRowInsets(EdgeInsets())
                 .onAppear {
                     if m.id == messages.last?.id, more, results == nil { Task { await loadMore() } }
                 }

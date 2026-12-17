@@ -11,20 +11,25 @@ struct SwipeAction {
 
 /// A row that swipes on its own, unlike `swipeActions`: several rows can be swiped at once with several
 /// fingers, a long swipe (past `fullFraction` of the width) runs the action on release, and a short one
-/// leaves the button showing. Vertical drags go to the scroll view.
+/// leaves the button showing. Vertical drags go to the scroll view. The action's colour fills only the uncovered
+/// part, so the row itself may be see-through.
 struct SwipeRow<Content: View>: View {
     var leading: SwipeAction?
     var trailing: SwipeAction?
+    var fullFraction: CGFloat
+    var onTap: (() -> Void)?
     var content: Content
 
-    init(leading: SwipeAction? = nil, trailing: SwipeAction? = nil, @ViewBuilder content: () -> Content) {
+    init(leading: SwipeAction? = nil, trailing: SwipeAction? = nil,
+         fullFraction: CGFloat = 0.45, onTap: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.leading = leading
         self.trailing = trailing
+        self.fullFraction = fullFraction
+        self.onTap = onTap
         self.content = content()
     }
 
     static var buttonWidth: CGFloat { 92 }
-    static var fullFraction: CGFloat { 0.45 }
 
     @State private var offset: CGFloat = 0
     @State private var rest: CGFloat = 0          // 0, or ±buttonWidth while a button is showing
@@ -37,7 +42,7 @@ struct SwipeRow<Content: View>: View {
             content
                 .contentShape(Rectangle())
                 .offset(x: offset)
-                .onTapGesture { if rest != 0 { settle(0) } }
+                .onTapGesture { if rest != 0 { settle(0) } else { onTap?() } }
         }
         .clipped()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -46,24 +51,32 @@ struct SwipeRow<Content: View>: View {
 
     @ViewBuilder private var actionBackground: some View {
         if let a = offset > 0 ? leading : offset < 0 ? trailing : nil {
-            let full = armed
-            ZStack(alignment: offset > 0 ? .leading : .trailing) {
-                a.color
-                Button { run(a, toRight: offset > 0) } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: a.icon).font(.title3.weight(.semibold))
-                            .scaleEffect(full ? 1.2 : 1)
-                        Text(a.label).font(.caption.weight(.semibold)).lineLimit(1)
-                    }
-                    .foregroundStyle(.white)
-                    .frame(width: max(Self.buttonWidth, abs(offset)), alignment: .center)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+            let toRight = offset > 0
+            HStack(spacing: 0) {
+                if !toRight { Spacer(minLength: 0) }
+                button(a, toRight: toRight, width: abs(offset), full: armed)
+                if toRight { Spacer(minLength: 0) }
             }
-            .animation(.spring(duration: 0.25), value: full)
+            .animation(.spring(duration: 0.25), value: armed)
         }
+    }
+
+    private func button(_ a: SwipeAction, toRight: Bool, width w: CGFloat, full: Bool) -> some View {
+        Button { run(a, toRight: toRight) } label: {
+            VStack(spacing: 4) {
+                Image(systemName: a.icon).font(.title3.weight(.semibold))
+                    .scaleEffect(full ? 1.2 : 1)
+                Text(a.label).font(.caption.weight(.semibold)).lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .frame(width: max(Self.buttonWidth, w), alignment: .center)
+            .frame(width: w, alignment: toRight ? .leading : .trailing)
+            .frame(maxHeight: .infinity)
+            .background(a.color)
+            .clipped()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func dragged(_ t: CGFloat) {
@@ -72,7 +85,7 @@ struct SwipeRow<Content: View>: View {
         if x < 0 && trailing == nil { x = 0 }
         if abs(x) > width { x = (x > 0 ? 1 : -1) * (width + (abs(x) - width) * 0.2) }   // rubber band
         offset = x
-        let nowArmed = abs(x) > width * Self.fullFraction
+        let nowArmed = abs(x) > max(width * fullFraction, Self.buttonWidth + 24)
         if nowArmed != armed {
             armed = nowArmed
             UIImpactFeedbackGenerator(style: nowArmed ? .medium : .light).impactOccurred()
