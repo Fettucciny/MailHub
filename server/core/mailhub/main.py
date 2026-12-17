@@ -32,6 +32,7 @@ from .caldav import ICLOUD, CalDAV, CalDAVError
 from .calview import CalendarView
 from .contacts import Contacts
 from .relay import Offline, Relay
+from . import app_updates
 from .push import Pusher
 from .screening import Screening
 from .urgency import Urgency
@@ -1586,6 +1587,8 @@ def make_app() -> web.Application:
     app = web.Application(middlewares=[headers_mw, auth_mw], client_max_size=60 * 1024 * 1024)
     app["hub"] = hub
     app.add_routes(routes)
+    app.add_routes(app_updates.routes)
+    app_updates.upload_key()  # made on first start; CI uploads app builds with it (GitHub secret MAILHUB_UPLOAD_KEY)
     app.router.add_static("/static/", WEB)
 
     async def on_start(_app):

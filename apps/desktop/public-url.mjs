@@ -14,6 +14,12 @@ if (/^https:\/\/[^/\s]+$/.test(url)) {
   const c = JSON.parse(readFileSync(caps, "utf8"));
   if (!c.remote.urls.includes(url + "/*")) c.remote.urls.unshift(url + "/*");
   writeFileSync(caps, JSON.stringify(c, null, 2) + "\n");
+  // updates: ask the public address first, the home network if that fails (app_updates.py on the server)
+  const conf = "src-tauri/tauri.conf.json";
+  const t = JSON.parse(readFileSync(conf, "utf8"));
+  const ep = url + "/api/app/update/{{target}}/{{arch}}/{{current_version}}";
+  if (!t.plugins.updater.endpoints.includes(ep)) t.plugins.updater.endpoints.unshift(ep);
+  writeFileSync(conf, JSON.stringify(t, null, 2) + "\n");
   console.log("public address set");
 } else {
   page = page.replace(/\s*<label data-public>.*<\/label>/, "")

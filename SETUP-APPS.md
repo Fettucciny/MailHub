@@ -18,14 +18,20 @@ the app isn't code-signed: **More info → Run anyway**. Closing the window keep
 tray (so notifications keep coming); right-click the tray icon → **Quit** to exit.
 
 The app shows the server's MailHub, so updates to MailHub reach it without a new installer: it reloads by itself
-after the server is updated. A new installer is needed only when the app itself (tray, notifications, badge)
-changes.
+after the server is updated.
+
+**The app updates itself** (builds from 0.2 on). Each build of `main` is signed with the updater key and uploaded
+to the MailHub server; the app asks the server a minute after it starts and every 6 hours, downloads a newer build
+in the background, and installs it the next time you close the window to the tray (it comes back in the tray).
+The tray menu shows the state: **Check for updates**, **Up to date (0.2.N)**, or **Restart to update to 0.2.N**
+to install at once. Only builds signed with the household's key are accepted. An app older than 0.2 has no
+updater: install a 0.2 build once by hand.
 
 ## macOS
 
 Open the `.dmg` and drag MailHub to Applications. The first time, macOS says it can't check the
 app for malware (it isn't notarized): **System Settings → Privacy & Security → Open Anyway**.
-Notifications: allow them when asked. The dock icon shows the unread count.
+Notifications: allow them when asked. The dock icon shows the unread count. It updates itself as on Windows.
 
 ## iPhone / iPad (TestFlight)
 

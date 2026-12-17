@@ -1,6 +1,8 @@
 # Builds MailHub for Windows and macOS. Run it from the Actions tab (or push a change under apps/desktop/).
-# Results are under the run's "Artifacts". Nothing is signed: Windows SmartScreen and macOS Gatekeeper will warn
-# on first open. The iPhone app is built, signed and sent to TestFlight by ios.yml.
+# Results are under the run's "Artifacts". Nothing is code-signed: Windows SmartScreen and macOS Gatekeeper will warn
+# on first open. Builds of main are also signed with the updater key and uploaded to the MailHub server, which offers
+# them to the installed apps as updates (upload-update.sh, server/core/mailhub/app_updates.py).
+# The iPhone app is built, signed and sent to TestFlight by ios.yml.
 name: apps
 
 on:
@@ -35,7 +37,22 @@ jobs:
             echo "::notice::App icon decrypted"
           fi
       - run: npx tauri icon ../icon-source.png
+      - name: Set the version
+        # every build gets its own version (0.2.<run number>), so installed apps see it as an update
+        shell: bash
+        run: node -e "const fs=require('fs'),f='src-tauri/tauri.conf.json',c=JSON.parse(fs.readFileSync(f));c.version='0.2.${{ github.run_number }}';fs.writeFileSync(f,JSON.stringify(c,null,2))"
       - run: npx tauri build
+        env:
+          # signs the update files (the apps check them against the public key in tauri.conf.json)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Offer the build as an update
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          MAILHUB_PUBLIC_URL: ${{ secrets.MAILHUB_PUBLIC_URL }}
+          MAILHUB_UPLOAD_KEY: ${{ secrets.MAILHUB_UPLOAD_KEY }}
+        run: bash upload-update.sh windows-x86_64 0.2.${{ github.run_number }} src-tauri/target/release/bundle/nsis/MailHub_0.2.${{ github.run_number }}_x64-setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: MailHub-Windows
@@ -69,7 +86,22 @@ jobs:
             echo "::notice::App icon decrypted"
           fi
       - run: npx tauri icon ../icon-source.png
+      - name: Set the version
+        # every build gets its own version (0.2.<run number>), so installed apps see it as an update
+        shell: bash
+        run: node -e "const fs=require('fs'),f='src-tauri/tauri.conf.json',c=JSON.parse(fs.readFileSync(f));c.version='0.2.${{ github.run_number }}';fs.writeFileSync(f,JSON.stringify(c,null,2))"
       - run: npx tauri build --target universal-apple-darwin --bundles app,dmg
+        env:
+          # signs the update files (the apps check them against the public key in tauri.conf.json)
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Offer the build as an update
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          MAILHUB_PUBLIC_URL: ${{ secrets.MAILHUB_PUBLIC_URL }}
+          MAILHUB_UPLOAD_KEY: ${{ secrets.MAILHUB_UPLOAD_KEY }}
+        run: bash upload-update.sh darwin-universal 0.2.${{ github.run_number }} src-tauri/target/universal-apple-darwin/release/bundle/macos/MailHub.app.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: MailHub-macOS
