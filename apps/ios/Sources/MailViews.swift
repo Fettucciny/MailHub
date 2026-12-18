@@ -271,18 +271,18 @@ struct MessageList: View {
     @State private var results: [MessageSummary]?
 
     private var shown: [MessageSummary] { results ?? messages }
-    /// How far (a fraction of the row's width) a swipe must go to read or archive at once.
-    static let fullSwipe: CGFloat = 0.3
+    /// How far (in points, the same on every screen: the iPhone Duo's inner screen is much wider) a swipe must go to read or archive at once.
+    static let fullSwipe: CGFloat = 120
 
     var body: some View {
         List {
             ForEach(shown) { m in
                 // Our own swipe row, not `swipeActions`: the system's full swipe can't be made shorter, and the user
-                // wanted Read and Archive to take a shorter swipe (a third of the row's width).
+                // wanted Read and Archive to take a shorter swipe (`fullSwipe`).
                 SwipeRow(leading: SwipeAction(label: m.seen ? "Unread" : "Read", icon: m.seen ? "envelope.badge" : "envelope.open",
                                               color: .blue) { Task { await setSeen(m, !m.seen) } },
                          trailing: SwipeAction(label: "Archive", icon: "archivebox", color: .green) { Task { await archive(m) } },
-                         fullFraction: Self.fullSwipe,
+                         fullDistance: Self.fullSwipe,
                          onTap: { model.mailPath.append(m) }) {
                     MessageRow(message: m, account: mailbox.isCombined ? store.account(m.accountId) : nil)
                         .padding(.horizontal, 16).padding(.vertical, 9)

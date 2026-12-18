@@ -10,21 +10,21 @@ struct SwipeAction {
 }
 
 /// A row that swipes on its own, unlike `swipeActions`: several rows can be swiped at once with several
-/// fingers, a long swipe (past `fullFraction` of the width) runs the action on release, and a short one
+/// fingers, a long swipe (past `fullDistance` points, the same on every screen) runs the action on release, and a short one
 /// leaves the button showing. Vertical drags go to the scroll view. The action's colour fills only the uncovered
 /// part, so the row itself may be see-through.
 struct SwipeRow<Content: View>: View {
     var leading: SwipeAction?
     var trailing: SwipeAction?
-    var fullFraction: CGFloat
+    var fullDistance: CGFloat
     var onTap: (() -> Void)?
     var content: Content
 
     init(leading: SwipeAction? = nil, trailing: SwipeAction? = nil,
-         fullFraction: CGFloat = 0.45, onTap: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+         fullDistance: CGFloat = 175, onTap: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
         self.leading = leading
         self.trailing = trailing
-        self.fullFraction = fullFraction
+        self.fullDistance = fullDistance
         self.onTap = onTap
         self.content = content()
     }
@@ -85,7 +85,7 @@ struct SwipeRow<Content: View>: View {
         if x < 0 && trailing == nil { x = 0 }
         if abs(x) > width { x = (x > 0 ? 1 : -1) * (width + (abs(x) - width) * 0.2) }   // rubber band
         offset = x
-        let nowArmed = abs(x) > max(width * fullFraction, Self.buttonWidth + 24)
+        let nowArmed = abs(x) > max(fullDistance, Self.buttonWidth + 24)
         if nowArmed != armed {
             armed = nowArmed
             UIImpactFeedbackGenerator(style: nowArmed ? .medium : .light).impactOccurred()
