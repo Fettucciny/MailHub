@@ -19,17 +19,36 @@ struct MessageView: View {
     @State private var preview: URL?
     @State private var showDetails = false
     @State private var working = false
+    @State private var linksOn = false
+    @State private var askLinks = false
+
+    /// Suspicious mail is shown with its links disabled until the user turns them on (as on the web).
+    private var suspicious: Bool { detail?.suspicious ?? summary?.suspicious ?? false }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header
-                if let reasons = detail?.riskReasons, !reasons.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label("This message looks suspicious", systemImage: "exclamationmark.shield.fill").bold()
-                        ForEach(reasons, id: \.self) { Text("• " + $0).font(.footnote) }
+                if detail?.suspicious == true {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Careful: this message looks like phishing or a scam", systemImage: "exclamationmark.shield.fill")
+                            .bold().foregroundStyle(.red)
+                        ForEach(detail?.riskReasons ?? [], id: \.self) { Text("• " + $0).font(.footnote).foregroundStyle(.red) }
+                        Text(linksOn ? "Links are enabled. Don't enter passwords or personal details unless you're sure it's genuine."
+                                     : "Its links are disabled. Don't open attachments or reply with personal details unless you're sure.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            if !linksOn {
+                                Button { askLinks = true } label: { Label("Enable links", systemImage: "link") }
+                            }
+                            if detail?.folderSpecial != "junk" {
+                                Button { Task { await act("spam", leave: true) } } label: { Label("Move to Junk", systemImage: "xmark.bin") }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.footnote)
+                        .padding(.top, 2)
                     }
-                    .foregroundStyle(.red)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.red.opacity(0.08), in: .rect(cornerRadius: 12))
@@ -53,7 +72,8 @@ struct MessageView: View {
                     .transition(.opacity)
                 }
                 Divider().padding(.horizontal)
-                MailBody(messageId: id, height: $bodyHeight, ready: $bodyReady)
+                MailBody(messageId: id, links: !suspicious || linksOn, height: $bodyHeight, ready: $bodyReady)
+                    .id(!suspicious || linksOn)   // a fresh web view when links turn on: the server renders them then
                     .frame(height: bodyHeight)
                     .padding(12)
                     .background(Color.white, in: .rect(cornerRadius: 18))
@@ -98,6 +118,11 @@ struct MessageView: View {
             }
         }
         .sheet(item: $compose) { ComposeView(draft: $0) }
+        .confirmationDialog("Enable the links in this message?", isPresented: $askLinks, titleVisibility: .visible) {
+            Button("Enable links", role: .destructive) { withAnimation(.smooth) { linksOn = true } }
+        } message: {
+            Text("Only do this if you're sure it's genuine.")
+        }
         .quickLookPreview($preview)
         .disabled(working)
         .task { await load() }
@@ -212,6 +237,7 @@ struct Avatar: View {
 /// The server's rendering of the body (`/api/messages/{id}/body`), sized to its content; links open in Safari.
 struct MailBody: UIViewRepresentable {
     let messageId: Int
+    var links = true
     @Binding var height: CGFloat
     @Binding var ready: Bool
 
@@ -221,7 +247,8 @@ struct MailBody: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
         config.defaultWebpagePreferences.allowsContentJavaScript = false
-        config.dataDetectorTypes = [.link, .phoneNumber, .address, .calendarEvent]
+        // With links off (suspicious mail), web addresses in the text mustn't become tappable either.
+        config.dataDetectorTypes = links ? [.link, .phoneNumber, .address, .calendarEvent] : [.phoneNumber, .address, .calendarEvent]
         let web = MailWebView(frame: .zero, configuration: config)
         web.overrideUserInterfaceStyle = .light   // mail is drawn as its sender designed it, on white
         web.isOpaque = false
@@ -230,7 +257,7 @@ struct MailBody: UIViewRepresentable {
         web.scrollView.bounces = false
         web.navigationDelegate = context.coordinator
         context.coordinator.observe(web)
-        if let url = API.url("api/messages/\(messageId)/body") {
+        if let url = API.url("api/messages/\(messageId)/body" + (links ? "?links=1" : "")) {
             Task { @MainActor in
                 await API.installCookie()
                 web.load(URLRequest(url: url))
