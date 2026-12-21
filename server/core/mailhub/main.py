@@ -23,6 +23,7 @@ from aiohttp import WSMsgType, web
 from . import mime, msoauth
 from .db import DB
 from .imap_sync import AccountWorker
+from .limits import attach_limit, send_error, too_big
 from .providers import PRESETS, SPECIAL_ORDER
 from .security import tls_context, Throttle, Vault, check_password, hash_password, is_lan, new_token, token_hash
 from .schedule import Scheduler
@@ -419,6 +420,7 @@ def _account_json(hub: MailHub, a) -> dict:
     return {"id": a["id"], "email": a["email"], "name": a["name"], "preset": a["preset"], "kind": a["kind"],
             "status": a["status"], "error": a["error"], "archive_folder": a["archive_folder"],
             "signature": a["signature"] or "",
+            **dict(zip(("attach_limit", "attach_limit_of"), attach_limit(a))),
             "label": PRESETS.get(a["preset"], {}).get("label", a["preset"])}
 
 
@@ -1024,8 +1026,10 @@ async def send(request):
                 maintype, _, subtype = ctype.partition("/")
                 html_part.add_related(data, maintype=maintype, subtype=subtype or "octet-stream", cid=f"<{unquote(cid)}>",
                                       filename=name)
+    attached = 0
     for att in b.get("attachments") or []:
         data = base64.b64decode(att["data"])
+        attached += len(data)
         maintype, _, subtype = (att.get("type") or "application/octet-stream").partition("/")
         msg.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=att["name"])
     if b.get("forward_of") and b.get("include_attachments", True):
@@ -1035,8 +1039,12 @@ async def send(request):
             if att["inline"]:
                 continue
             data, ctype, name = p.part_bytes(att["index"])
+            attached += len(data)
             maintype, _, subtype = ctype.partition("/")
             msg.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=name)
+    problem = too_big(attached, a)  # before scheduling too: a refusal hours later is no use
+    if problem:
+        return jerr(413, problem)
     if b.get("send_at"):
         send_at = float(b["send_at"])
         if send_at > time.time() + 30:
@@ -1048,7 +1056,7 @@ async def send(request):
     try:
         await asyncio.wrap_future(w.call(w.send, msg, reply_id))
     except (smtplib.SMTPException, OSError, RuntimeError, msoauth.OAuthError) as e:
-        return jerr(502, f"Sending failed: {e}")
+        return jerr(502, send_error(e, a))
     log.info("sent mail from account %s", a["id"])
     return web.json_response({"ok": True})
 

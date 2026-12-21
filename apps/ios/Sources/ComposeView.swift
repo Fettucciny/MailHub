@@ -1,4 +1,14 @@
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// A file or photo added to the message being written.
+private struct OutgoingFile: Identifiable {
+    let id = UUID()
+    let name: String
+    let type: String
+    let data: Data
+}
 
 /// New mail, reply, reply all, forward. The typed text goes first; the quoted original (as the server
 /// prepares it, `/api/messages/{id}/quote`) follows, as in the web GUI.
@@ -32,6 +42,15 @@ struct ComposeView: View {
     @State private var sending = false
     @State private var error: String?
     @State private var suggestions: [ContactHit] = []
+    @State private var files: [OutgoingFile] = []
+    @State private var pickFiles = false
+    @State private var pickPhotos = false
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var loadingFiles = false
+    /// The forwarded message's own attachments; the server adds them.
+    @State private var forwarded: [Attachment] = []
+    /// The server takes about 40 MB in one message.
+    private static let maxBytes = 40_000_000
     @FocusState private var focus: Field?
 
     private enum Field: Hashable { case to, cc, subject, body }
@@ -88,6 +107,7 @@ struct ComposeView: View {
                     }
                 }
                 .silkRows()
+                attachments.silkRows()
                 if let error {
                     Section { Text(error).foregroundStyle(.red) }
                     .silkRows()
@@ -107,12 +127,129 @@ struct ComposeView: View {
                         if sending { ProgressView() } else { Label("Send", systemImage: "paperplane.fill") }
                     }
                     .buttonStyle(.glassProminent)
-                    .disabled(sending || to.trimmingCharacters(in: .whitespaces).isEmpty && cc.isEmpty || accountId == nil)
+                    .disabled(sending || loadingFiles || tooBig != nil || to.trimmingCharacters(in: .whitespaces).isEmpty && cc.isEmpty || accountId == nil)
                 }
             }
             .task { await prepare() }
+            .photosPicker(isPresented: $pickPhotos, selection: $photos, matching: .any(of: [.images, .videos]),
+                          preferredItemEncoding: .compatible)
+            .onChange(of: photos) { _, items in
+                guard !items.isEmpty else { return }
+                photos = []
+                Task { await addPhotos(items) }
+            }
+            .fileImporter(isPresented: $pickFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls): Task { await addFiles(urls) }
+                case .failure(let e): self.error = e.localizedDescription
+                }
+            }
         }
-        .interactiveDismissDisabled(!text.isEmpty)
+        .interactiveDismissDisabled(!text.isEmpty || !files.isEmpty)
+    }
+
+    private var attachments: some View {
+        Section {
+            if !forwarded.isEmpty {
+                HStack {
+                    Label(forwarded.count == 1 ? forwarded[0].name ?? "Attachment" : "\(forwarded.count) forwarded attachments",
+                          systemImage: "arrowshape.turn.up.right")
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text(Int64(forwardedBytes), format: .byteCount(style: .file))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button { withAnimation(.smooth) { forwarded = [] } } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove the forwarded attachments")
+                }
+            }
+            ForEach(files) { f in
+                HStack {
+                    Label(f.name, systemImage: f.type.hasPrefix("image/") ? "photo" : "doc")
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Text(Int64(f.data.count), format: .byteCount(style: .file))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button { withAnimation(.smooth) { files.removeAll { $0.id == f.id } } } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove \(f.name)")
+                }
+            }
+            Menu {
+                Button { pickPhotos = true } label: { Label("Photos", systemImage: "photo.on.rectangle") }
+                Button { pickFiles = true } label: { Label("Files", systemImage: "folder") }
+            } label: {
+                HStack {
+                    Label("Attach", systemImage: "paperclip")
+                    if loadingFiles { Spacer(); ProgressView() }
+                }
+            }
+            if let tooBig { Text(tooBig).font(.footnote).foregroundStyle(.red) }
+        }
+    }
+
+    private var forwardedBytes: Int { forwarded.reduce(0) { $0 + ($1.size ?? 0) } }
+
+    /// Set when more is attached than the From account's provider takes; sending waits until it fits.
+    private var tooBig: String? {
+        let size = files.reduce(forwardedBytes) { $0 + $1.data.count }
+        guard let account = accounts.first(where: { $0.id == accountId }),
+              let limit = account.attachLimit, size > limit else { return nil }
+        let who = account.attachLimitOf.flatMap { $0.isEmpty ? nil : $0 } ?? "MailHub"
+        let megabytes = (Double(size) / 1_000_000).formatted(.number.precision(.fractionLength(1)))
+        let other = accounts.contains { ($0.attachLimit ?? 0) >= size } ? " or send from another account" : ""
+        return "Too big for \(who): \(megabytes) MB attached, and the limit is \(limit / 1_000_000) MB. Remove something\(other)."
+    }
+
+    private func add(_ name: String, _ type: UTType?, _ data: Data) {
+        guard files.reduce(data.count, { $0 + $1.data.count }) <= Self.maxBytes else {
+            error = "\(name) is too big: attachments can be 40 MB in all"
+            return
+        }
+        withAnimation(.smooth) {
+            files.append(OutgoingFile(name: name, type: type?.preferredMIMEType ?? "application/octet-stream", data: data))
+        }
+    }
+
+    private func addPhotos(_ items: [PhotosPickerItem]) async {
+        loadingFiles = true
+        error = nil
+        defer { loadingFiles = false }
+        for item in items {
+            var type = item.supportedContentTypes.first { $0.preferredMIMEType != nil }
+            let isVideo = type?.conforms(to: .movie) ?? false
+            guard let data = try? await item.loadTransferable(type: Data.self) else {
+                error = "Couldn't load a photo"
+                continue
+            }
+            // the picker converts HEIC to JPEG for us, but may still list the original type
+            if data.starts(with: [0xFF, 0xD8, 0xFF]) { type = .jpeg }
+            let number = files.count + 1
+            add("\(isVideo ? "Video" : "Photo") \(number).\(type?.preferredFilenameExtension ?? "jpg")", type, data)
+        }
+    }
+
+    private func addFiles(_ urls: [URL]) async {
+        loadingFiles = true
+        error = nil
+        defer { loadingFiles = false }
+        for url in urls {
+            // off the main thread: a file in iCloud Drive may have to download first
+            let data = await Task.detached { () -> Data? in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                return try? Data(contentsOf: url)
+            }.value
+            guard let data else {
+                error = "Couldn't read \(url.lastPathComponent)"
+                continue
+            }
+            add(url.lastPathComponent, UTType(filenameExtension: url.pathExtension), data)
+        }
     }
 
     /// The From account's signature (HTML), if it has one.
@@ -180,6 +317,7 @@ struct ComposeView: View {
         case .forward:
             subject = q.subject.lowercased().hasPrefix("fwd:") ? q.subject : "Fwd: " + q.subject
             quoteHtml = q.forwardHtml
+            forwarded = q.attachments ?? []
             focus = .to
         case .reply(_, let all):
             subject = q.subject.lowercased().hasPrefix("re:") ? q.subject : "Re: " + q.subject
@@ -208,13 +346,18 @@ struct ComposeView: View {
                                    "html": "<div>\(typed)</div>"
                                        + (withSignature ? signature.map { "<br><div class=\"mh-signature\">\($0)</div>" } ?? "" : "")
                                        + (quoteHtml.isEmpty ? "" : "<br>" + quoteHtml)]
+        if !files.isEmpty {
+            body["attachments"] = files.map { ["name": $0.name, "type": $0.type, "data": $0.data.base64EncodedString()] }
+        }
         switch draft {
         case .reply(let id, _): body["reply_to_id"] = id
-        case .forward(let id): body["forward_of"] = id
+        case .forward(let id):
+            body["forward_of"] = id
+            body["include_attachments"] = !forwarded.isEmpty
         case .new: break
         }
         do {
-            try await API.send("POST", "api/send", body)
+            _ = try await API.request("POST", "api/send", body: body, timeout: files.isEmpty ? 30 : 300)
             model.mailChanged()
             dismiss()
         } catch {

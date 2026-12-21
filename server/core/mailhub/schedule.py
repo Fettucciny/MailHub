@@ -20,6 +20,7 @@ from email.parser import BytesHeaderParser
 from email.policy import default as default_policy
 
 from . import mime
+from .limits import send_error
 
 log = logging.getLogger("mailhub.schedule")
 
@@ -125,11 +126,13 @@ class Scheduler:
             try:
                 w.call(w.send, msg, r["reply_to_id"]).result(timeout=300)
             except Exception as e:  # noqa: BLE001
+                acct = self.db.one("SELECT * FROM accounts WHERE id=?", (r["account_id"],))
+                why = (send_error(e, acct) if acct else str(e))[:300]
                 # not retried by itself: a send that timed out may have gone out (the user can send it again)
-                self.db.x("UPDATE scheduled SET status='failed', error=? WHERE id=?", (str(e)[:300], r["id"]))
+                self.db.x("UPDATE scheduled SET status='failed', error=? WHERE id=?", (why, r["id"]))
                 log.warning("send later %s failed: %s", r["id"], e)
                 self.app.hub.publish(r["user_id"], {"type": "scheduled", "id": r["id"], "status": "failed",
-                                                    "subject": r["subject"], "error": str(e)[:200]})
+                                                    "subject": r["subject"], "error": why[:200]})
                 continue
             self.db.x("UPDATE scheduled SET status='sent', sent=?, raw=x'' WHERE id=?", (time.time(), r["id"]))
             log.info("send later %s sent", r["id"])

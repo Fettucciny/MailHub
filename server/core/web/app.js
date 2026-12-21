@@ -581,6 +581,10 @@ function inertNodes(html) {
   return tpl.content;
 }
 
+const hasFiles = (e) => !!e.dataTransfer?.types.includes("Files");
+// a file dropped outside a message being written must not replace the app with the file
+for (const t of ["dragover", "drop"]) window.addEventListener(t, (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "none"; } });
+
 async function compose({ mode, msg, to }) {
   if (!S.accounts.length) { toast("Add a mail account first"); settings("accounts"); return; }
   let q = null;
@@ -620,13 +624,38 @@ async function compose({ mode, msg, to }) {
   const chips = h("div", { class: "chips" });
   const fwdAtts = mode === "forward" && q?.attachments?.length;
   let includeFwd = !!fwdAtts;
+  // more than the From account's provider takes: say so now, not after Send (the server checks it too)
+  const tooBig = h("div", { class: "too-big", style: { display: "none" } });
+  const overLimit = () => {
+    const a = S.accounts.find((x) => x.id === +fromSel.value);
+    const size = files.reduce((n, f) => n + f.size, 0) + (fwdAtts && includeFwd ? q.attachments.reduce((n, x) => n + (x.size || 0), 0) : 0);
+    return a?.attach_limit && size > a.attach_limit ? { size, limit: a.attach_limit, who: a.attach_limit_of || "MailHub" } : null;
+  };
+  let busy = false; // being sent
+  const checkSize = () => {
+    const o = overLimit();
+    tooBig.style.display = o ? "" : "none";
+    tooBig.textContent = o ? `Too big for ${o.who}: ${(o.size / 1e6).toFixed(1)} MB attached, and the limit is ${o.limit / 1e6} MB. Remove something${S.accounts.some((x) => x.attach_limit >= o.size) ? " or send from another account" : ""}.` : "";
+    sendBtn.disabled = laterBtn.disabled = busy || !!o;
+    return !o;
+  };
+  fromSel.addEventListener("change", checkSize);
   const renderChips = () => {
     chips.replaceChildren(
       ...(fwdAtts && includeFwd ? q.attachments.map((a) => h("span", { class: "chip" }, a.name, h("button", { onclick: () => { includeFwd = false; renderChips(); } }, "×"))) : []),
       ...files.map((f, i) => h("span", { class: "chip" }, `${f.name} (${fmtSize(f.size)})`, h("button", { onclick: () => { files.splice(i, 1); renderChips(); } }, "×"))));
+    checkSize();
   };
-  const fileIn = h("input", { type: "file", multiple: true, style: { display: "none" }, onchange: () => { files.push(...fileIn.files); fileIn.value = ""; renderChips(); } });
-  renderChips();
+  // from the Attach button, a drop or a paste; the server takes about 40 MB in one message
+  const addFiles = (list) => {
+    for (const f of list) {
+      if (files.reduce((n, x) => n + x.size, f.size) > 40e6) { toast(`${f.name} is too big: attachments can be 40 MB in all`, { error: true }); continue; }
+      files.push(f);
+    }
+    renderChips();
+    if (list.length) chips.scrollIntoView({ block: "nearest" });
+  };
+  const fileIn = h("input", { type: "file", multiple: true, style: { display: "none" }, onchange: () => { addFiles([...fileIn.files]); fileIn.value = ""; } });
   const err = h("div", { class: "error" });
   const showCc = mode === "replyall" && ccIn.value;
   const ccRow = h("div", { class: "crow", style: { display: showCc ? "" : "none" } }, h("span", {}, "Cc"), ccIn);
@@ -645,6 +674,7 @@ async function compose({ mode, msg, to }) {
   [toIn, ccIn].forEach((el) => el.addEventListener("change", () => { if (availBox.style.display !== "none") showAvail(); }));
   const sendBtn = h("button", { class: "btn primary", onclick: () => send() }, "Send");
   const laterBtn = h("button", { class: "btn", onclick: () => sendLaterMenu() }, "Send later…");
+  renderChips();
   const overlay = h("div", { class: "overlay" }, h("div", { class: "modal" },
     h("div", { class: "modal-head" }, h("h3", {}, { reply: "Reply", replyall: "Reply all", forward: "Forward" }[mode] || "New message"),
       h("button", { class: "icon-btn", onclick: close, title: "Discard" }, icon("close"))),
@@ -662,11 +692,30 @@ async function compose({ mode, msg, to }) {
         h("button", { class: "icon-btn", onclick: cmd("insertUnorderedList"), title: "List" }, "• List"),
         h("button", { class: "icon-btn", onclick: () => { const u = prompt("Link address"); if (u) cmd("createLink", u)(); }, title: "Link" }, "Link"),
         h("button", { class: "icon-btn", onclick: () => fileIn.click(), title: "Attach" }, icon("clip"), "Attach"), fileIn),
-      chips, editor, quoted),
+      chips, tooBig, editor, quoted),
     h("div", { class: "modal-foot" }, err, h("div", { class: "spacer" }),
       h("button", { class: "btn", onclick: close }, "Discard"), laterBtn, sendBtn)));
   document.body.append(overlay);
   (toIn.value ? editor : toIn).focus();
+  // files dropped anywhere on the window attach to this message (capture: before the editor inserts them itself)
+  const dropping = (on) => overlay.classList.toggle("dropping", on);
+  overlay.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "copy"; dropping(true); } }, true);
+  overlay.addEventListener("dragleave", (e) => { if (!overlay.contains(e.relatedTarget)) dropping(false); });
+  overlay.addEventListener("drop", (e) => {
+    dropping(false);
+    if (!hasFiles(e)) return;
+    e.preventDefault(); e.stopPropagation();
+    const items = [...e.dataTransfer.items].filter((i) => i.kind === "file");
+    const dropped = items.filter((i) => !i.webkitGetAsEntry?.()?.isDirectory).map((i) => i.getAsFile()).filter(Boolean);
+    if (dropped.length < items.length) toast("Folders can't be attached; zip them first", { error: true });
+    addFiles(dropped);
+  }, true);
+  // pasted files attach too; copied text from Office also carries a picture of itself, so text wins
+  overlay.addEventListener("paste", (e) => {
+    const cb = e.clipboardData;
+    if (!cb?.files.length || cb.types.includes("text/plain")) return;
+    e.preventDefault(); e.stopPropagation(); addFiles([...cb.files]);
+  }, true);
   overlay.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); if (e.key === "Escape") close(); });
 
   function close() { overlay.remove(); }
@@ -698,11 +747,13 @@ async function compose({ mode, msg, to }) {
   }
   async function send(sendAt) {
     err.textContent = "";
+    if (busy || !checkSize()) return; // Ctrl+Enter gets here too
+    busy = true;
     sendBtn.disabled = true; laterBtn.disabled = true; sendBtn.textContent = sendAt ? "Scheduling…" : "Sending…";
     try {
       const atts = await Promise.all(files.map((f) => new Promise((res, rej) => {
         const r = new FileReader();
-        r.onload = () => res({ name: f.name, type: f.type || "application/octet-stream", data: r.result.split(",")[1] });
+        r.onload = () => res({ name: f.name, type: f.type || "application/octet-stream", data: r.result.split(",")[1] || "" });
         r.onerror = rej; r.readAsDataURL(f);
       })));
       const html = editor.innerHTML + (quoted ? "<br>" + quoted.innerHTML : "");
@@ -715,7 +766,7 @@ async function compose({ mode, msg, to }) {
       close();
       if (sendAt) { toast(`Scheduled for ${new Date(sendAt * 1000).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`); loadScheduled(); }
       else toast("Sent");
-    } catch (e) { err.textContent = e.message; sendBtn.disabled = false; laterBtn.disabled = false; sendBtn.textContent = "Send"; }
+    } catch (e) { err.textContent = e.message; sendBtn.textContent = "Send"; busy = false; checkSize(); }
   }
 }
 

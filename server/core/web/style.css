@@ -138,6 +138,7 @@ label.field > span { display: block; font-size: 12px; color: var(--muted); margi
   padding: 20px; }
 .modal { background: var(--panel); border-radius: 12px; box-shadow: var(--shadow); width: 100%; max-width: 760px;
   max-height: calc(100dvh - 40px); display: flex; flex-direction: column; overflow: hidden; }
+.overlay.dropping .modal { outline: 2px dashed var(--accent); outline-offset: -6px; }
 .modal-head { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); gap: 8px; }
 .modal-head h3 { margin: 0; flex: 1; font-size: 16px; }
 .modal-body { padding: 12px 16px; overflow-y: auto; flex: 1; }
@@ -158,6 +159,8 @@ label.field > span { display: block; font-size: 12px; color: var(--muted); margi
 .chip { display: inline-flex; align-items: center; gap: 6px; background: var(--panel2); border-radius: 12px;
   padding: 3px 10px; font-size: 12px; }
 .chip button { border: 0; background: none; cursor: pointer; color: var(--muted); padding: 0; }
+
+.too-big { color: var(--err); font-size: 13px; padding: 2px 0 6px; }
 
 /* ---------- settings */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); padding: 0 16px; overflow-x: auto; }

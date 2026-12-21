@@ -27,6 +27,9 @@ struct Account: Codable, Identifiable, Hashable {
     let error: String?
     let label: String?
     var signature: String?
+    /// What this account's provider takes in one mail, in bytes, and its name ("" when it's MailHub's own limit).
+    let attachLimit: Int?
+    let attachLimitOf: String?
     var folders: [Folder]?
 
     var inbox: Folder? { folders?.first { $0.special == "inbox" } }
@@ -106,6 +109,7 @@ struct Quote: Codable {
     let replyTo: [Person]
     let replyAllCc: [Person]
     let accountId: Int
+    let attachments: [Attachment]?
 }
 
 struct ActionResult: Codable { let ok: Bool?; let undo: String? }
