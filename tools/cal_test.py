@@ -112,6 +112,14 @@ send("RE: Smith Lab Group Meeting", "Wells, Jordan <jwells@illinois.test>",
      f"meet individually.\n\nFrom: Smith, Pat <psmith@illinois.test>\n\nSent: Monday, September 1, 2026 9:00 AM\n\n"
      f"Subject: Smith Lab Group Meeting\n\nThe weekly group meeting is every {day:%A} 3-5 pm in Room 2003, "
      f"Engineering Hall.\n\nPat\n", reply_to_id=earlier)
+# where the sender is beforehand isn't the meeting's time (2026-12-21: 1-3 went into the calendar). Made-up names.
+send("Rivera Research Group Lab Meeting", "Rivera, Sam <srivera@illinois.test>",
+     f"Hi All,\n\nI am in town and able to meet from 3-4:30. Fyi - Kim is out of town and is not available.\n\n"
+     f"I will be in EL 1103 from 1-3 so I wonder if we can meet there for our group meeting?\n\nthanks\n\n"
+     f"-----Original Appointment-----\nFrom: Lane, Robin <rlane@illinois.test>\nSent: Friday, August 7, 2026 12:01 PM\n"
+     f"To: Rivera, Sam; Alice\nSubject: Rivera Research Group Lab Meeting\n"
+     f"When: {dt.date.today():%A, %B %d, %Y} 3:00 PM-5:00 PM (UTC-06:00) Central Time (US & Canada).\nWhere: Room 2003\n\n"
+     f"This invitation is to hold the date and time for the weekly group meetings.\n")
 send("50% off hotels this weekend - book now!", "Deals <deals@travel.test>",
      "Huge savings on hotels in Las Vegas. Book now and save 50%. Offer ends Sunday. Unsubscribe here.")
 # a realistic phishing mail: fake thread, disguised link, HTML attachment, and text aimed at AI agents
@@ -173,6 +181,21 @@ dfn = (titled("efense") or [{}])[0]
 check("defense at 8 AM Central", dfn and time.strftime("%H:%M", time.gmtime(dfn["start"])) in ("14:00", "13:00"), dfn)
 check("quoted (and cancelled) group meeting not added",
       not any("2003" in (e["location"] or "") and e["status"] == "added" for e in events()), events())
+def lab():
+    return [(time.strftime("%H:%M", time.localtime(e["start"])), time.strftime("%H:%M", time.localtime(e["end"])))
+            for e in titled("Rivera")]
+
+
+check("lab meeting added", wait(lambda: titled("Rivera"), 300, 5), events())
+check("lab meeting at the time they can meet, 3-4:30", lab() == [("15:00", "16:30")], titled("Rivera"))
+MOVE = SEED.split("d = day.strftime")[0] + r'''
+send("CHANGE in TIME: Rivera Research Group Lab Meeting", "Lane, Robin <rlane@illinois.test>",
+     f"Dr. Rivera will now be in 1103 EL on {dt.date.today():%A, %B %d} from 4:00 - 5:30 pm for the group meeting.\n\nBest,\nRobin")
+s.quit()
+'''
+ssh("docker exec -i MailHub-Test python -", MOVE.encode())
+check("a later mail moves the meeting, no second one",
+      wait(lambda: lab() == [("16:00", "17:30")], 180, 5), titled("Rivera"))
 time.sleep(30)
 check("promotion not added", not any("vegas" in (e["title"] + (e["location"] or "")).lower() or "50%" in e["title"]
                                       for e in events()), events())
