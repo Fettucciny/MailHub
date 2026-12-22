@@ -240,7 +240,7 @@ function openFromHash() {
   if (!hsh) return;
   history.replaceState(null, "", location.pathname);
   const [k, v] = hsh.split("=");
-  if (k === "m" && +v) { setApp("mail"); S.sel = new Set([+v]); openMessage(+v); }
+  if (k === "m" && +v) { setApp("mail"); S.sel = new Set([+v]); openMessage(+v, true); }
   else if (k === "calendar") setApp("calendar");
   else if (k === "screening") setApp("screening");
   else if (k === "settings") settings(v || "accounts");
@@ -411,19 +411,25 @@ function clickMessage(e, m, keepSel) {
   if (keepSel && S.sel.has(m.id)) return;
   S.sel = new Set([m.id]); lastClicked = m.id;
   renderList();
-  openMessage(m.id);
+  openMessage(m.id, !keepSel);
 }
 
 function selectedIds() { return S.sel.size ? [...S.sel] : S.current ? [S.current.id] : []; }
 
 // ------------------------------------------------------------------ reader
 let readTimer;
-async function openMessage(id) {
+// clicked: read at once, however soon the next one is opened. Otherwise (arrow keys, the next mail after an archive,
+// a right-click) only after a moment, so passing over a mail doesn't mark it.
+async function openMessage(id, clicked) {
   clearTimeout(readTimer);
+  const markNow = clicked && S.list.some((x) => x.id === id && !x.seen);
+  if (markNow) act("read", [id], { quiet: true });
   setMobile("m-read");
   $reader.replaceChildren(h("div", { class: "reader-empty" }, "Loading…"));
   let m;
   try { m = await api("GET", `/api/messages/${id}`); } catch (e) { $reader.replaceChildren(h("div", { class: "reader-empty" }, e.message)); return; }
+  if (clicked && !m.seen && !markNow) act("read", [id], { quiet: true });
+  if (clicked) m.seen = true;
   if (!S.sel.has(id)) return;
   S.current = m;
   renderReader(m);
@@ -536,6 +542,7 @@ const ACT_LABEL = { archive: "Archived", delete: "Deleted", spam: "Moved to junk
 async function act(action, ids, opts = {}) {
   ids = ids || selectedIds();
   if (!ids.length) return;
+  if (action === "unread") clearTimeout(readTimer);
   const removes = ["archive", "delete", "spam", "notspam", "move"].includes(action);
   const prev = S.list.slice();
   if (removes) {
@@ -563,7 +570,7 @@ async function act(action, ids, opts = {}) {
       { undo: async () => { await api("POST", "/api/undo", { token: r.undo }); loadList(); loadFolders(); } });
     else if (!opts.quiet && removes) toast(ACT_LABEL[action] || "Done");
     loadFolders();
-  } catch (e) { S.list = prev; renderList(); fail(e); }
+  } catch (e) { S.list = prev; renderList(); fail(e); if (!removes) refreshSoon(); }
 }
 
 async function markAllRead() {
@@ -1635,7 +1642,7 @@ function scrMailCard(it) {
   const [ic, tint] = SCR_KIND(it);
   const open = it.state === "open";
   const title = h("div", { class: "scr-title" + (it.message_id ? " link" : "") }, it.title);
-  if (it.message_id) title.addEventListener("click", () => { setApp("mail"); S.sel = new Set([it.message_id]); openMessage(it.message_id); });
+  if (it.message_id) title.addEventListener("click", () => { setApp("mail"); S.sel = new Set([it.message_id]); openMessage(it.message_id, true); });
   const tick = open ? h("input", { type: "checkbox", class: "scr-tick", title: "Select", checked: SCR.sel.has(it.key) || null,
     onchange: (e) => { e.target.checked ? SCR.sel.add(it.key) : SCR.sel.delete(it.key); renderScrBulk(); } }) : h("span", { class: "scr-tick" });
   return h("div", { class: "scr-card mail " + (it.place === "junk" ? "junk" : "real") + (open ? "" : " done") },
@@ -1656,7 +1663,7 @@ function scrCard(it) {
   const [ic, tint] = SCR_KIND(it);
   const open = it.state === "open";
   const title = h("div", { class: "scr-title" + (it.message_id ? " link" : "") }, it.title);
-  if (it.message_id) title.addEventListener("click", () => { setApp("mail"); S.sel = new Set([it.message_id]); openMessage(it.message_id); });
+  if (it.message_id) title.addEventListener("click", () => { setApp("mail"); S.sel = new Set([it.message_id]); openMessage(it.message_id, true); });
   const tick = open ? h("input", { type: "checkbox", class: "scr-tick", title: "Select", checked: SCR.sel.has(it.key) || null,
     onchange: (e) => { e.target.checked ? SCR.sel.add(it.key) : SCR.sel.delete(it.key); renderScrBulk(); } }) : h("span", { class: "scr-tick" });
   return h("div", { class: "scr-card" + (open ? "" : " done") },

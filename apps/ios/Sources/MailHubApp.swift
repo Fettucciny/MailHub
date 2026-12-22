@@ -144,6 +144,20 @@ final class AppModel: ObservableObject {
 
     func mailChanged() { mailVersion &+= 1 }
 
+    /// Marks an opened message read. A task of its own: leaving the message ends the view's task, and the request with it.
+    func markRead(_ id: Int) {
+        Task {
+            for wait in [0, 2, 10] {
+                try? await Task.sleep(for: .seconds(wait))
+                do {
+                    try await API.send("POST", "api/actions", ["action": "read", "ids": [id]])
+                    break
+                } catch { continue }
+            }
+            mailChanged()
+        }
+    }
+
     func refreshScreeningCount() async {
         if let list = try? await API.get("api/screening", as: ScreeningList.self) {
             withAnimation(.smooth) { screeningOpen = list.open }

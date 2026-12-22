@@ -175,11 +175,12 @@ struct MessageView: View {
         do {
             let d = try await API.get("api/messages/\(id)", as: MessageDetail.self)
             withAnimation(.smooth) { detail = d }
-            if !d.seen {
-                try? await API.send("POST", "api/actions", ["action": "read", "ids": [id]])
-                model.mailChanged()
-            }
+            if !d.seen { model.markRead(id) }
         } catch {
+            if Task.isCancelled {   // left before it loaded: it was still opened
+                if summary?.seen != true { model.markRead(id) }
+                return
+            }
             self.error = error.localizedDescription
         }
     }

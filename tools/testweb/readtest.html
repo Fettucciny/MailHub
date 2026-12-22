@@ -1,0 +1,34 @@
+<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%}iframe{width:100%;height:90%;border:0}</style>
+<body><pre id="out">running</pre><iframe id="f"></iframe><script>
+// TEST INSTANCE ONLY: clicks three unread mails quickly, passes over others with the arrow keys, and checks which are read.
+// Open http://192.168.50.10:8795/static/test/readtest.html (?app=<page> to test another copy of the app).
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const api = (m, p, b) => fetch(p, {method: m, headers: {"X-MailHub": "1", "Content-Type": "application/json"}, body: b && JSON.stringify(b)}).then((r) => r.json());
+(async () => {
+  const lines = [], check = (n, ok, i) => lines.push(`${ok ? "PASS" : "FAIL"} ${n}${ok ? "" : ` [${i}]`}`);
+  try {
+    await api("POST", "/api/login", {username: "alice", password: "alice-mailhub-1"});
+    const ids = (await api("GET", "/api/messages?folder=inbox&limit=60")).messages.slice(0, 8).map((m) => m.id);
+    await api("POST", "/api/actions", {action: "unread", ids});
+    const f = document.getElementById("f"); f.src = new URLSearchParams(location.search).get("app") || "/";
+    await sleep(3000);
+    const d = f.contentDocument, row = (id) => d.querySelector(`.msg[data-id="${id}"]`);
+    const seen = async (id) => (await api("GET", `/api/messages/${id}`)).seen;
+    for (const id of ids.slice(0, 3)) { row(id).click(); await sleep(150); }
+    await sleep(3000);
+    const got = []; for (const id of ids.slice(0, 3)) got.push(await seen(id));
+    check("three mails clicked quickly are all read", got.every(Boolean), got);
+    check("and shown as read", ids.slice(0, 3).every((id) => !row(id).classList.contains("unread")), "list");
+    const key = (k) => d.dispatchEvent(new f.contentWindow.KeyboardEvent("keydown", {key: k, bubbles: true}));
+    d.body.focus();
+    for (let i = 0; i < 3; i++) { d.body.dispatchEvent(new f.contentWindow.KeyboardEvent("keydown", {key: "j", bubbles: true})); await sleep(150); }
+    await sleep(3000);
+    const k = []; for (const id of ids.slice(3, 6)) k.push(await seen(id));
+    check("arrow keys: only the mail stopped on is read", !k[0] && !k[1] && k[2], k);
+    row(ids[6]).dispatchEvent(new f.contentWindow.MouseEvent("contextmenu", {bubbles: true}));
+    await sleep(200);
+    check("right-click on an unread mail offers Mark as read", d.body.textContent.includes("Mark as read"), "menu");
+  } catch (e) { lines.push("FAIL error " + e); }
+  document.getElementById("out").textContent = lines.join("\n") + "\nDONE";
+})();
+</script>

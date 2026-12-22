@@ -31,6 +31,7 @@ log = logging.getLogger("mailhub.sync")
 INBOX_EVERY = 120
 JUNK_EVERY = 180
 OTHER_EVERY = 600
+FLAG_RETRY = (20, 60, 180, 600, 1800)   # seconds between tries of a read/flag change the server refused
 FOLDERS_EVERY = 1800
 BODY_DAYS = 30          # bodies (search text, spam check) are cached for mail this recent
 BODY_BATCH = 40
@@ -64,6 +65,7 @@ class AccountWorker(threading.Thread):
         self.idler: Idler | None = None
         self.caps: set[bytes] = set()
         self.pending_new: list[int] = []
+        self.flag_retry: dict[tuple[int, str], list] = {}   # (message id, flag) -> [on, tries, next try]
 
     # ------------------------------------------------------------------ plumbing
     @property
@@ -226,7 +228,9 @@ class AccountWorker(threading.Thread):
                 first = False
             elif self.acct["status"] != "ok":
                 self._status("ok")
-            nxt = min([self.due.get(f["id"], 0) for f in self._sync_folders()] + [self.folders_due])
+            self._retry_flags()
+            nxt = min([self.due.get(f["id"], 0) for f in self._sync_folders()] + [self.folders_due]
+                      + [r[2] for r in self.flag_retry.values()])
             wait = max(1.0, min(nxt - time.time(), 600))
             self._run_calls(wait)
             if wait >= 300:
@@ -343,6 +347,9 @@ class AccountWorker(threading.Thread):
                 fl = set(d.get(b"FLAGS", ()))
                 s, fg, an = int(imapclient.SEEN in fl), int(imapclient.FLAGGED in fl), int(imapclient.ANSWERED in fl)
                 r = existing.get(uid)
+                if r and self.flag_retry:   # a change the server hasn't taken yet stays as the user made it
+                    s, fg, an = (int(self.flag_retry[k][0]) if (k := (r["id"], name)) in self.flag_retry else v
+                                 for name, v in (("seen", s), ("flagged", fg), ("answered", an)))
                 if r and (r["seen"], r["flagged"], r["answered"]) != (s, fg, an):
                     updates.append((s, fg, an, r["id"]))
             if updates:
@@ -540,12 +547,45 @@ class AccountWorker(threading.Thread):
             groups.setdefault(r["path"], []).append(r)
         touched = set()
         for path, rows in groups.items():
-            self.select(path, readonly=False)
             uids = [r["uid"] for r in rows]
-            (self.c.add_flags if on else self.c.remove_flags)(uids, [fl])
+            try:
+                self.select(path, readonly=False)
+                (self.c.add_flags if on else self.c.remove_flags)(uids, [fl])
+                for r in rows:
+                    self.flag_retry.pop((r["id"], flag), None)
+            except IMAPClientAbortError:
+                raise  # connection lost: _run_calls tries again on a fresh one
+            except IMAPClientError as e:
+                # refused for now (Outlook: "[THROTTLED]"): keep the change here and send it again in a while
+                self.selected = None
+                self._flag_later(rows, flag, on, e)
             self.db.many(f"UPDATE messages SET {flag}=? WHERE id=?", [(int(on), r["id"]) for r in rows])
             touched.add(rows[0]["folder_id"])
         self._recount(touched)
+
+    def _flag_later(self, rows, flag: str, on: bool, err) -> None:
+        for r in rows:
+            old = self.flag_retry.get((r["id"], flag))
+            tries = old[1] if old and old[0] == on else 0
+            if tries >= len(FLAG_RETRY):
+                self.flag_retry.pop((r["id"], flag), None)   # given up: the next sync shows what the server has
+                log.warning("account %s: %s not saved on the server: %s", self.account_id, flag, err)
+                continue
+            self.flag_retry[(r["id"], flag)] = [on, tries + 1, time.time() + FLAG_RETRY[tries]]
+            log.info("account %s: %s refused (%s), trying again in %d s", self.account_id, flag, err, FLAG_RETRY[tries])
+
+    def _retry_flags(self) -> None:
+        groups: dict[tuple[str, bool], list[int]] = {}
+        for (mid, flag), (on, _, at) in self.flag_retry.items():
+            if at <= time.time():
+                groups.setdefault((flag, on), []).append(mid)
+        for (flag, on), ids in groups.items():
+            known = {r["id"] for r in self._rows(ids)}
+            for mid in ids:
+                if mid not in known:
+                    del self.flag_retry[(mid, flag)]   # the message is gone
+            if known:
+                self.set_flag(sorted(known), flag, on)
 
     def _recount(self, folder_ids) -> None:
         a = self.acct
