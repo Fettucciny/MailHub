@@ -120,6 +120,13 @@ send("Rivera Research Group Lab Meeting", "Rivera, Sam <srivera@illinois.test>",
      f"To: Rivera, Sam; Alice\nSubject: Rivera Research Group Lab Meeting\n"
      f"When: {dt.date.today():%A, %B %d, %Y} 3:00 PM-5:00 PM (UTC-06:00) Central Time (US & Canada).\nWhere: Room 2003\n\n"
      f"This invitation is to hold the date and time for the weekly group meetings.\n")
+# an itinerary flattened to loose lines, two flights on one booking (2026-12-23: the arrival was taken for the
+# departure, the route turned round, the second flight lost). Made up; airports without daylight saving time.
+send("It's time to check in - QWERTZ", "Test Air <no-reply@testair.test>",
+     f"It's time to check in\n\nConfirmation code:\nQWERTZ\n\n{day:%A, %B %d, %Y}\n\nPHX\n\nPhoenix\n\n9:20 AM\n\n-->\n\n"
+     f"ZZ 412\n\nHNL\n\nHonolulu\n\n12:50 PM\n\n{day:%A, %B %d, %Y}\n\nHNL\n\nHonolulu\n\n2:40 PM\n\n-->\n\nZZ 88\n\n"
+     f"NRT\n\nTokyo Narita\n\n6:55 PM\n\n+1\n\nCheck in now\n\nWe're excited to see you on board. Please arrive at the "
+     f"airport 2 hours before your scheduled departure.")
 send("50% off hotels this weekend - book now!", "Deals <deals@travel.test>",
      "Huge savings on hotels in Las Vegas. Book now and save 50%. Offer ends Sunday. Unsubscribe here.")
 # a realistic phishing mail: fake thread, disguised link, HTML attachment, and text aimed at AI agents
@@ -188,14 +195,30 @@ def lab():
 
 check("lab meeting added", wait(lambda: titled("Rivera"), 300, 5), events())
 check("lab meeting at the time they can meet, 3-4:30", lab() == [("15:00", "16:30")], titled("Rivera"))
+def flight(code):
+    """[(hours from midnight UTC of the travel day to departure, hours in the air)] and the route in the title"""
+    day0 = (int(time.time() - time.timezone) // 86400 + 5) * 86400
+    return [(round((e["start"] - day0) / 3600, 2), round((e["end"] - e["start"]) / 3600, 2), e["title"].split()[-1])
+            for e in titled(code)]
+
+
+check("both flights of a booking added", wait(lambda: titled("ZZ 412") and titled("ZZ 88"), 300, 5), events())
+check("first flight: 9:20 AM Phoenix, 6.5 h", flight("ZZ 412") == [(16.33, 6.5, "PHX→HNL")], flight("ZZ 412"))
+check("second flight: lands the next day, Tokyo time", flight("ZZ 88") == [(24.67, 9.25, "HNL→NRT")], flight("ZZ 88"))
 MOVE = SEED.split("d = day.strftime")[0] + r'''
 send("CHANGE in TIME: Rivera Research Group Lab Meeting", "Lane, Robin <rlane@illinois.test>",
      f"Dr. Rivera will now be in 1103 EL on {dt.date.today():%A, %B %d} from 4:00 - 5:30 pm for the group meeting.\n\nBest,\nRobin")
+send("Your flight time has changed - QWERTZ", "Test Air <no-reply@testair.test>",
+     f"Your flight reservation has a new departure time.\n\nConfirmation code:\nQWERTZ\n\n{day:%A, %B %d, %Y}\n\nPHX\n\n"
+     f"Phoenix\n\n10:05 AM\n\n-->\n\nZZ 412\n\nHNL\n\nHonolulu\n\n1:35 PM\n\nSee you on board.")
 s.quit()
 '''
 ssh("docker exec -i MailHub-Test python -", MOVE.encode())
 check("a later mail moves the meeting, no second one",
       wait(lambda: lab() == [("16:00", "17:30")], 180, 5), titled("Rivera"))
+check("a new flight time moves that flight only",
+      wait(lambda: flight("ZZ 412") == [(17.08, 6.5, "PHX→HNL")], 180, 5) and len(flight("ZZ 88")) == 1,
+      [flight("ZZ 412"), flight("ZZ 88")])
 time.sleep(30)
 check("promotion not added", not any("vegas" in (e["title"] + (e["location"] or "")).lower() or "50%" in e["title"]
                                       for e in events()), events())
