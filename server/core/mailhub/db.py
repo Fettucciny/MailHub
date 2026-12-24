@@ -88,9 +88,10 @@ class DB:
             # columns added after the first release
             have = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
             for col, decl in (("risk", "INTEGER"), ("risk_note", "TEXT"), ("llm_review", "TEXT"),
-                              ("urgent", "INTEGER"), ("urgent_note", "TEXT")):
+                              ("urgent", "INTEGER"), ("urgent_note", "TEXT"), ("thread_key", "TEXT")):
                 if col not in have:
                     self.conn.execute(f"ALTER TABLE messages ADD COLUMN {col} {decl}")
+            self.conn.execute("CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_key)")
             have = {r[1] for r in self.conn.execute("PRAGMA table_info(accounts)")}
             if "signature" not in have:
                 self.conn.execute("ALTER TABLE accounts ADD COLUMN signature TEXT")
@@ -107,7 +108,7 @@ class DB:
                     "m.id=spam_log.message_id AND m.subject IS spam_log.subject)")
             self.conn.execute("CREATE INDEX IF NOT EXISTS spam_log_msgid ON spam_log(account_id, msgid)")
             have = {r[1] for r in self.conn.execute("PRAGMA table_info(cal_events)")}
-            for col, decl in (("ics", "TEXT"), ("alert", "INTEGER")):
+            for col, decl in (("ics", "TEXT"), ("alert", "INTEGER"), ("details", "TEXT"), ("prev", "TEXT")):
                 if col not in have:
                     self.conn.execute(f"ALTER TABLE cal_events ADD COLUMN {col} {decl}")
 

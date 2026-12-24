@@ -5,6 +5,7 @@ import WebKit
 /// Settings made for the phone. What only makes sense on a big screen (adding an account with its sign-in
 /// flow, connecting a calendar, admin pages) opens the web settings page in a sheet.
 struct SettingsView: View {
+    @AppStorage("threads") private var threads = true
     @EnvironmentObject var model: AppModel
     @State private var accounts: [Account] = []
     @State private var spamMode = "auto"
@@ -127,6 +128,8 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    Toggle(isOn: $threads) { Label("Group mail into conversations", systemImage: "bubble.left.and.bubble.right") }
+                        .tint(Theme.seal)
                     LabeledContent {
                         Text(model.server?.host ?? "").lineLimit(1)
                     } label: {

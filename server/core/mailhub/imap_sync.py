@@ -21,7 +21,7 @@ from email.message import EmailMessage
 import imapclient
 from imapclient.exceptions import IMAPClientAbortError, IMAPClientError, LoginError
 
-from . import mime, risk
+from . import mime, risk, threads
 from .msoauth import OAuthError, xoauth2
 from .security import tls_context
 from .providers import PRESETS, SKIP_SPECIAL, SPECIAL_FLAGS, SPECIAL_NAMES, skipped_path
@@ -401,6 +401,7 @@ class AccountWorker(threading.Thread):
                     msgids.append(r[3])
                     cx.execute("INSERT INTO msg_fts(rowid, subject, sender, body) VALUES(?,?,?,?)",
                                (cur.lastrowid, r[4], f"{r[5]} {r[6]}", ""))
+            threads.assign(cx, ids)
         if notify and f["special"] == "inbox" and ids:
             self.pending_new += ids  # announced after the spam check (_announce_new)
         if notify and f["special"] == "junk" and ids:

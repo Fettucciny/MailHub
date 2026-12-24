@@ -22,6 +22,7 @@ enum Mailbox: Hashable {
 @MainActor
 final class MailStore: ObservableObject {
     @Published var accounts: [Account] = []
+    @Published var drafts: [DraftSummary] = []
     @Published var loaded = false
     @Published var error: String?
 
@@ -36,6 +37,11 @@ final class MailStore: ObservableObject {
         } catch {
             withAnimation(.smooth) { self.error = error.localizedDescription }
         }
+    }
+
+    func loadDrafts() async {
+        guard let r = try? await API.get("api/drafts", as: DraftList.self) else { return }
+        withAnimation(.smooth) { drafts = r.drafts }
     }
 
     var unreadInboxes: Int { accounts.compactMap(\.inbox).reduce(0) { $0 + $1.unread } }
@@ -53,8 +59,14 @@ struct MailRoot: View {
 
     var body: some View {
         NavigationStack(path: $model.mailPath) {
-            MessageList(mailbox: current, onMenu: { withAnimation(.spring(duration: 0.35)) { sidebar = true } })
-                .id(current.query)
+            Group {
+                if current == .drafts {
+                    DraftsList(onMenu: { withAnimation(.spring(duration: 0.35)) { sidebar = true } })
+                } else {
+                    MessageList(mailbox: current, onMenu: { withAnimation(.spring(duration: 0.35)) { sidebar = true } })
+                        .id(current.query)
+                }
+            }
                 .navigationDestination(for: MessageSummary.self) { MessageView(id: $0.id, summary: $0) }
                 .navigationDestination(for: Int.self) { MessageView(id: $0, summary: nil) }
                 // The tab bar shows only on the list itself: not with the sidebar out, and not at all while a mail is
@@ -95,6 +107,7 @@ struct MailRoot: View {
         }
         .environmentObject(store)
         .task { await store.load() }
+        .task(id: model.draftsVersion) { await store.loadDrafts() }
         .onChange(of: model.mailVersion) { Task { await store.load() } }
         .onChange(of: model.openMessage) { _, id in
             guard let id else { return }
@@ -146,6 +159,10 @@ struct MailSidebar: View {
                             .foregroundStyle(m.query == "unread" ? Theme.seal : Theme.gold)
                     }
                     .listRowBackground(current.query == m.query ? Theme.rowStrong : Theme.row)
+                }
+                if !store.drafts.isEmpty || current == .drafts {
+                    row(.drafts, count: store.drafts.count) { Image(systemName: "doc.fill").foregroundStyle(Theme.gold) }
+                        .listRowBackground(current == .drafts ? Theme.rowStrong : Theme.row)
                 }
             }
             Section("Accounts") {
@@ -266,8 +283,11 @@ struct MessageList: View {
     @State private var loading = true
     @State private var error: String?
     @State private var undo: (text: String, token: String)?
-    @State private var composing = false
     @State private var searchText = ""
+    @State private var filters = SearchFilters()
+    @State private var filtering = false
+    /// One row per conversation (Settings).
+    @AppStorage("threads") private var threads = true
     @State private var results: [MessageSummary]?
 
     private var shown: [MessageSummary] { results ?? messages }
@@ -276,6 +296,7 @@ struct MessageList: View {
 
     var body: some View {
         List {
+            if !filters.isEmpty { chips.listRowBackground(Color.clear) }
             ForEach(shown) { m in
                 // Our own swipe row, not `swipeActions`: the system's full swipe can't be made shorter, and the user
                 // wanted Read and Archive to take a shorter swipe (`fullSwipe`).
@@ -324,7 +345,11 @@ struct MessageList: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Search mail")
         .onSubmit(of: .search) { Task { await search() } }
-        .onChange(of: searchText) { _, t in if t.isEmpty { withAnimation(.smooth) { results = nil } } }
+        .onChange(of: searchText) { _, t in
+            guard t.isEmpty else { return }
+            if filters.isEmpty { withAnimation(.smooth) { results = nil } } else { Task { await search() } }
+        }
+        .onChange(of: threads) { Task { await load() } }
         .refreshable {
             async let counts: Void = store.load()
             await load()
@@ -340,10 +365,20 @@ struct MessageList: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { composing = true } label: { Label("New message", systemImage: "square.and.pencil") }
+                Button { filtering = true } label: {
+                    Label("Search filters", systemImage: filters.isEmpty ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { model.compose = .new(accountId: mailbox.accountId) } label: { Label("New message", systemImage: "square.and.pencil") }
             }
         }
-        .sheet(isPresented: $composing) { ComposeView(draft: .new(accountId: mailbox.accountId)) }
+        .sheet(isPresented: $filtering) {
+            SearchFilterSheet(accounts: store.accounts, filters: filters) { f in
+                withAnimation(.smooth) { filters = f }
+                Task { await search() }
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             if let undo {
                 UndoBar(text: undo.text) {
@@ -355,9 +390,36 @@ struct MessageList: View {
         .animation(.spring(duration: 0.35), value: undo?.token)
     }
 
+    /// The filters in use, each with a cross to drop it.
+    private var chips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if !filters.from.isEmpty { chip("From \(filters.from)") { $0.from = "" } }
+                if let d = filters.after { chip("Since " + d.formatted(date: .abbreviated, time: .omitted)) { $0.after = nil } }
+                if let d = filters.before { chip("Before " + d.formatted(date: .abbreviated, time: .omitted)) { $0.before = nil } }
+                if let a = filters.account { chip(store.account(a)?.email ?? "Account") { $0.account = nil } }
+                if filters.attachment { chip("With attachment") { $0.attachment = false } }
+            }
+        }
+    }
+
+    private func chip(_ text: String, _ drop: @escaping (inout SearchFilters) -> Void) -> some View {
+        Button {
+            withAnimation(.smooth) { drop(&filters) }
+            Task { await search() }
+        } label: {
+            Label(text, systemImage: "xmark").font(.footnote)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Theme.rowStrong, in: .capsule)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var listPath: String { "api/messages?folder=\(mailbox.query)&limit=60" + (threads ? "&threads=1" : "") }
+
     private func load() async {
         do {
-            let page = try await API.get("api/messages?folder=\(mailbox.query)&limit=60", as: MessagePage.self)
+            let page = try await API.get(listPath, as: MessagePage.self)
             withAnimation(.smooth) {
                 messages = page.messages
                 more = page.more
@@ -372,7 +434,7 @@ struct MessageList: View {
     private func loadMore() async {
         guard let last = messages.last else { return }
         if let page = try? await API.get(
-            "api/messages?folder=\(mailbox.query)&limit=60&before_date=\(last.date ?? 0)&before_id=\(last.id)",
+            listPath + "&before_date=\(last.date ?? 0)&before_id=\(last.id)",
             as: MessagePage.self) {
             messages += page.messages.filter { n in !messages.contains { $0.id == n.id } }
             more = page.more
@@ -381,8 +443,11 @@ struct MessageList: View {
 
     private func search() async {
         let t = searchText.trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty else { return }
-        var path = "api/search?q=\(API.q(t))"
+        guard !t.isEmpty || !filters.isEmpty else {
+            withAnimation(.smooth) { results = nil }
+            return
+        }
+        var path = "api/search?q=\(API.q(t))" + filters.query
         if case .folder(let f, _) = mailbox { path += "&folder=\(f.id)" }
         if let page = try? await API.get(path, as: MessagePage.self) {
             withAnimation(.smooth) { results = page.messages }
@@ -397,7 +462,7 @@ struct MessageList: View {
     private func setSeen(_ m: MessageSummary, _ seen: Bool) async {
         withAnimation(.smooth) { update(m.id) { $0.seen = seen } }
         do {
-            try await API.send("POST", "api/actions", ["action": seen ? "read" : "unread", "ids": [m.id]])
+            try await API.send("POST", "api/actions", ["action": seen ? "read" : "unread", "ids": seen ? m.covers : [m.id]])
             await store.load()
         } catch {
             withAnimation(.smooth) { update(m.id) { $0.seen = !seen } }
@@ -419,7 +484,7 @@ struct MessageList: View {
             results?.removeAll { $0.id == m.id }
         }
         do {
-            let r = try await API.post("api/actions", ["action": "archive", "ids": [m.id]], as: ActionResult.self)
+            let r = try await API.post("api/actions", ["action": "archive", "ids": m.covers], as: ActionResult.self)
             if let token = r.undo { show(undo: "Archived", token: token) }
             await store.load()
         } catch {
@@ -446,6 +511,7 @@ struct MessageList: View {
 
 extension Mailbox {
     static let allInboxes = Mailbox.combined("inbox", "All inboxes")
+    static let drafts = Mailbox.combined("drafts", "Drafts")
     var isCombined: Bool { if case .combined = self { true } else { false } }
     var accountId: Int? { if case .folder(_, let a) = self { a.id } else { nil } }
 }
@@ -482,9 +548,15 @@ struct MessageRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     if let account { ProviderIcon(provider: account.provider, size: 14) }
-                    Text(message.sender)
+                    Text(message.people)
                         .font(.body.weight(message.seen ? .regular : .semibold))
                         .lineLimit(1)
+                    if let t = message.thread, t.count > 1 {
+                        Text("\(t.count)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Theme.rowStrong, in: .capsule)
+                            .fixedSize()
+                    }
                     Spacer(minLength: 4)
                     if message.flagged {
                         Image(systemName: "flag.fill").font(.caption).foregroundStyle(.orange)

@@ -159,6 +159,16 @@ class Pusher:
         if kind == "new":
             self._queue.put(("new", user_id, event))
 
+        elif kind == "calendar" and event.get("change") and event.get("message_id"):
+            self._queue.put(("note", user_id, {
+                "body": "An event was cancelled" if event["action"] == "cancelled" else "An event changed",
+                "event": event["id"], "message": event["message_id"], "collapse": f"event-{event['id']}"}))
+
+        elif kind in ("sent", "scheduled") and event.get("status") == "failed":
+            self._queue.put(("note", user_id, {
+                "body": "A mail couldn't be sent. " + ("It's in Drafts." if event.get("draft") else "Open MailHub to try again."),
+                "collapse": f"send-{event['id']}"}))
+
         elif kind in ("folder", "folders"):
             with self._lock:  # a burst of folder events -> one look, at most every BADGE_GAP_S
                 when = max(time.time() + 3, self._badge_at.get(user_id, 0) + BADGE_GAP_S)
@@ -180,7 +190,7 @@ class Pusher:
                 item = "tick"
             try:
                 if isinstance(item, tuple):
-                    (self._junked if item[0] == "junked" else self._new)(item[1], item[2])
+                    {"junked": self._junked, "note": self._note}.get(item[0], self._new)(item[1], item[2])
                 self._badges()  # after every item too: a steady stream of items must not starve the badge
                 if item is None and self._marks:
                     self._marks.pop(0).set()
@@ -227,6 +237,13 @@ class Pusher:
                 self._badge_due.pop(user_id, None)
             if collapse:
                 self._remember(user_id, ids, count, collapse)
+
+    def _note(self, user_id: int, n: dict) -> None:
+        """A plain notification: like new mail it carries no title or subject; the phone asks MailHub for them."""
+        aps = {"alert": {"title": "MailHub", "body": n["body"]}, "sound": "default", "mutable-content": 1, "thread-id": "calendar"
+               if n.get("event") else "mail"}
+        payload = {"aps": aps, **{k: n[k] for k in ("event", "message") if n.get(k)}}
+        self._send_all(user_id, payload, 10, n["collapse"], "calendar change" if n.get("event") else "send failed")
 
     def _remember(self, user_id: int, ids: list[int], count: int, collapse: str) -> None:
         marks = ",".join("?" * len(ids))

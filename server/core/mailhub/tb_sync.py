@@ -23,7 +23,7 @@ import urllib.request
 from email.message import EmailMessage
 from email.utils import getaddresses
 
-from . import mime
+from . import mime, threads
 from .imap_sync import BODY_BATCH, BODY_DAYS, INBOX_EVERY, JUNK_EVERY, MAX_BODY, OTHER_EVERY, AccountWorker
 from .providers import SKIP_NAMES, SPECIAL_NAMES
 
@@ -329,6 +329,7 @@ class ThunderbirdWorker(AccountWorker):
                     ids.append(cur.lastrowid)
                     cx.execute("INSERT INTO msg_fts(rowid, subject, sender, body) VALUES(?,?,?,?)",
                                (cur.lastrowid, r[4], f"{r[5]} {r[6]}", ""))
+            threads.assign(cx, ids)
         if notify and f["special"] == "inbox" and ids:
             self.pending_new += ids
         return ids
@@ -355,6 +356,8 @@ class ThunderbirdWorker(AccountWorker):
             h = mime.parse_headers(raw.split(b"\r\n\r\n", 1)[0] if b"\r\n\r\n" in raw else raw.split(b"\n\n", 1)[0])
             self.db.x("UPDATE messages SET reply_to=?, refs=?, list_unsub=?, auth_pass=? WHERE id=?",
                       (h["reply_to"], h["refs"][:2000], h["list_unsub"], h["auth_pass"], msg_id))
+            with self.db.tx() as cx:
+                threads.assign(cx, [msg_id])
         except Exception:
             pass
         return super()._store_body(msg_id, raw)

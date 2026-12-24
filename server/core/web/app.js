@@ -6,6 +6,7 @@ const $app = document.getElementById("app");
 const S = {
   me: null, info: null, accounts: [], view: "inbox", viewName: "All inboxes", list: [], more: false,
   loading: false, sel: new Set(), current: null, search: "", acctOpen: new Set(JSON.parse(localStorage.acctOpen || "[]")), inboxesOpen: localStorage.inboxesOpen === "1",
+  threads: localStorage.threads !== "0", conv: [], openRow: null, filters: {}, drafts: [], sending: new Set(),
 };
 
 // ------------------------------------------------------------------ app shells (Windows/macOS: Tauri, iOS: native)
@@ -59,7 +60,7 @@ function h(tag, attrs = {}, ...kids) {
     else if (k === "html") el.innerHTML = v; // only ever used with our own static markup (icons)
     else el.setAttribute(k, v === true ? "" : v);
   }
-  for (const kid of kids.flat()) {
+  for (const kid of kids.flat(Infinity)) {
     if (kid == null || kid === false) continue;
     el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
   }
@@ -82,6 +83,8 @@ const ICONS = {
   close: '<path d="M6 6l12 12M18 6 6 18"/>', move: '<path d="M3 6h6l2 2h10v11H3zM10 13h6M13 10l3 3-3 3"/>',
   logout: '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>', pen: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>',
+  filter: '<path d="M4 6h16M7 12h10M10 18h4"/>', plane: '<path d="M10 21v-2l2-1.5V14l-8 2v-2l8-5V5a1.5 1.5 0 0 1 3 0v4l6 4v2l-6-1.5v4L17 19v2l-3.5-1z"/>',
+  bed: '<path d="M3 18V6M3 15h18v3M21 15v-2a3 3 0 0 0-3-3h-7v5M7 11.5a1.5 1.5 0 1 0 0-.01"/>', train: '<rect x="6" y="3" width="12" height="14" rx="3"/><path d="M6 11h12M9 21l2-4M15 21l-2-4M9.5 14h.01M14.5 14h.01"/>',
   undo: '<path d="M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3"/>',
   scale: '<path d="M12 4v16M7 20h10M5 7h14M5 7l-3 6a3 3 0 0 0 6 0zM19 7l-3 6a3 3 0 0 0 6 0z"/>',
 };
@@ -100,9 +103,11 @@ async function api(method, path, body) {
 
 function toast(text, opts = {}) {
   const el = h("div", { class: "toast" + (opts.error ? " err" : "") }, h("span", {}, text));
-  if (opts.undo) el.append(h("button", { onclick: async () => { el.remove(); try { await opts.undo(); toast("Undone"); } catch (e) { toast(e.message, { error: true }); } } }, "Undo"));
+  if (opts.action) el.append(h("button", { onclick: () => { el.remove(); opts.action.run(); } }, opts.action.label));
+  if (opts.undo) el.append(h("button", { onclick: async () => { el.remove(); try { await opts.undo(); if (!opts.quietUndo) toast("Undone"); } catch (e) { toast(e.message, { error: true }); } } }, "Undo"));
   document.getElementById("toasts").append(el);
-  setTimeout(() => el.remove(), opts.undo ? 9000 : opts.error ? 7000 : 3500);
+  setTimeout(() => el.remove(), opts.ms || (opts.undo ? 9000 : opts.error ? 7000 : 3500));
+  return el;
 }
 const fail = (e) => toast(e.message || String(e), { error: true });
 
@@ -202,7 +207,8 @@ function showMain() {
   const top = h("div", { class: "topbar" },
     h("button", { class: "icon-btn mobile-only", onclick: () => setMobile("m-nav"), title: "Folders" }, icon("menu")),
     h("div", { class: "brand desktop-only" }, h("img", { src: "/static/icon.svg", alt: "" }), "MailHub"),
-    h("div", { class: "search" }, icon("search"), $searchInput),
+    h("div", { class: "search" }, icon("search"), $searchInput,
+      h("button", { class: "icon-btn filter-btn", title: "Search by sender, date, account or attachment", onclick: () => filterBox() }, icon("filter"))),
     h("div", { class: "spacer desktop-only" }),
     h("button", { class: "icon-btn mobile-only", onclick: () => compose({}), title: "New message" }, icon("pen")),
   );
@@ -241,6 +247,8 @@ function openFromHash() {
   history.replaceState(null, "", location.pathname);
   const [k, v] = hsh.split("=");
   if (k === "m" && +v) { setApp("mail"); S.sel = new Set([+v]); openMessage(+v, true); }
+  else if (k === "draft" && +v) (S.accounts.length ? Promise.resolve() : loadFolders()).then(() => compose({ draft: +v }));
+  else if (k === "trips") { CAL.mode = "trips"; setApp("calendar"); }
   else if (k === "calendar") setApp("calendar");
   else if (k === "screening") setApp("screening");
   else if (k === "settings") settings(v || "accounts");
@@ -256,7 +264,7 @@ function setMobile(mode) {
 // ------------------------------------------------------------------ folders
 async function loadFolders() {
   try { S.accounts = await api("GET", "/api/folders"); } catch (e) { return fail(e); }
-  if (S.scheduled === undefined) { S.scheduled = []; loadScheduled(); }
+  if (S.scheduled === undefined) { S.scheduled = []; loadScheduled(); loadDrafts(); }
   renderNav();
 }
 
@@ -283,6 +291,7 @@ function renderNav() {
       items.push(sub);
     }
   }
+  if (S.drafts.length) items.push(navItem("drafts", "Drafts", S.drafts.length, S.view === "drafts", () => openView("drafts", "Drafts"), true));
   const waiting = (S.scheduled || []).filter((x) => ["waiting", "sending", "failed"].includes(x.status)).length;
   if (waiting) items.push(navItem("send", "Scheduled", waiting, false, () => showScheduled(), true));
   if (!S.accounts.length) {
@@ -334,7 +343,7 @@ function navItem(ic, name, count, active, onclick, quiet) {
 }
 
 function openView(id, name) {
-  S.view = id; S.viewName = name; S.search = ""; $searchInput.value = "";
+  S.view = id; S.viewName = name; clearSearch();
   renderNav(); loadList(); setMobile(null);
 }
 
@@ -345,11 +354,18 @@ async function loadList(append = false) {
   const keep = append ? null : $listScroll.scrollTop;
   try {
     let r;
-    if (S.search) {
-      r = await api("GET", `/api/search?q=${encodeURIComponent(S.search)}`);
-      $title.textContent = `Search: ${S.search}`;
+    if (searching()) {
+      const f = S.filters, p = new URLSearchParams({ q: S.search });
+      for (const k of ["from", "after", "before", "account"]) if (f[k]) p.set(k, f[k]);
+      if (f.attachment) p.set("attachment", "1");
+      r = await api("GET", `/api/search?${p}`);
+      $title.textContent = S.search ? `Search: ${S.search}` : "Search";
+    } else if (S.view === "drafts") {
+      await loadDrafts();
+      $title.textContent = "Drafts"; S.list = []; S.more = false; renderDrafts();
+      return;
     } else {
-      let url = `/api/messages?folder=${S.view}&limit=60`;
+      let url = `/api/messages?folder=${S.view}&limit=60${S.threads ? "&threads=1" : ""}`;
       const last = S.list[S.list.length - 1];
       if (append && last) url += `&before_date=${last.date}&before_id=${last.id}`;
       r = await api("GET", url);
@@ -357,6 +373,7 @@ async function loadList(append = false) {
     }
     S.list = append ? S.list.concat(r.messages) : r.messages;
     S.more = r.more;
+    followRow();
     renderList();
     if (keep != null) $listScroll.scrollTop = keep;
   } catch (e) { fail(e); } finally { S.loading = false; }
@@ -368,7 +385,7 @@ function onListScroll() {
 
 function renderList() {
   if (!S.list.length) {
-    $listScroll.replaceChildren(h("div", { class: "list-empty" }, S.search ? "No matches" : "Nothing here"));
+    $listScroll.replaceChildren(filterChips(), h("div", { class: "list-empty" }, searching() ? "No matches" : "Nothing here"));
     return;
   }
   const frag = S.list.map((m) => {
@@ -377,17 +394,69 @@ function renderList() {
       : note.startsWith("junk") ? h("span", { class: "badge junk", title: note }, "Moved to junk")
       : note.startsWith("suggest-rescue") ? h("span", { class: "badge", title: note }, "Probably not spam") : null;
     const sentView = /sent|drafts/.test(folderOf(m.folder_id)?.special || "");
-    const who = sentView ? "To: " + (m.to.map((t) => t.name || t.email).join(", ") || "(no recipient)") : (m.from_name || m.from || "(unknown)");
+    const talk = m.thread && m.thread.count > 1 && m.thread;
+    const who = talk ? talk.people.map((p) => talk.people.length > 1 && !p.includes(",") ? p.split(" ")[0] : p).join(", ") : sentView ? "To: " + (m.to.map((t) => t.name || t.email).join(", ") || "(no recipient)") : (m.from_name || m.from || "(unknown)");
     return h("div", {
       class: "msg" + (m.seen ? "" : " unread") + (S.sel.has(m.id) ? " sel" : ""), "data-id": m.id,
       onclick: (e) => clickMessage(e, m), oncontextmenu: (e) => { e.preventDefault(); clickMessage({}, m, true); messageMenu(e.target, m); },
     }, avatar(sentView ? m.to[0]?.name : m.from_name, sentView ? m.to[0]?.email : m.from),
-    h("div", { class: "from" }, who), h("div", { class: "date" }, fmtDate(m.date),
+    h("div", { class: "from" }, who, talk ? h("span", { class: "talk", title: `${talk.count} messages` }, talk.count) : null), h("div", { class: "date" }, fmtDate(m.date),
       h("span", { class: "marks" }, m.has_att ? icon("clip") : null, m.flagged ? h("span", { class: "flag-on" }, icon("star")) : null)),
     h("div", { class: "subj" }, badge, m.subject || "(no subject)"), h("div", { class: "snip" }, m.snippet));
   });
   if (S.more) frag.push(h("div", { class: "list-more" }, "Loading more…"));
-  $listScroll.replaceChildren(...frag);
+  $listScroll.replaceChildren(filterChips(), ...frag);
+}
+
+// ---- search by sender, date, account, attachment
+const searching = () => !!(S.search || Object.values(S.filters).some(Boolean));
+function clearSearch() { S.search = ""; S.filters = {}; $searchInput.value = ""; markFilter(); }
+function markFilter() { $shell?.querySelector(".filter-btn")?.classList.toggle("on", Object.values(S.filters).some(Boolean)); }
+
+function filterChips() {
+  const f = S.filters, day = (d) => new Date(d + "T00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const names = { from: (v) => `From ${v}`, after: (v) => `Since ${day(v)}`, before: (v) => `Before ${day(v)}`, account: (v) => accountOf(+v)?.email || "", attachment: () => "With attachment" };
+  const on = Object.keys(names).filter((k) => f[k]);
+  return h("div", { class: "filter-chips", style: { display: on.length ? "" : "none" } }, on.map((k) => h("span", { class: "chip" }, names[k](f[k]),
+    h("button", { title: "Remove", onclick: () => { delete S.filters[k]; markFilter(); loadList(); } }, "×"))));
+}
+
+function filterBox() {
+  const old = document.querySelector(".filter-box");
+  if (old) { old.remove(); return; }
+  const f = S.filters;
+  const from = h("input", { type: "text", value: f.from || "", placeholder: "Name or address" });
+  const after = h("input", { type: "date", value: f.after || "" }), before = h("input", { type: "date", value: f.before || "" });
+  const account = h("select", {}, h("option", { value: "" }, "All accounts"), S.accounts.map((a) => h("option", { value: a.id }, a.email)));
+  account.value = f.account || "";
+  const att = h("input", { type: "checkbox", checked: !!f.attachment });
+  const go = () => {
+    S.filters = { from: from.value.trim(), after: after.value, before: before.value, account: account.value, attachment: att.checked };
+    S.search = $searchInput.value.trim(); box.remove(); markFilter(); if (S.app !== "mail") setApp("mail"); loadList();
+  };
+  const row = (label, el) => h("label", { class: "field" }, h("span", {}, label), el);
+  const box = h("div", { class: "filter-box", onkeydown: (e) => { if (e.key === "Enter") go(); if (e.key === "Escape") box.remove(); } },
+    row("From", from), h("div", { class: "two" }, row("Since", after), row("Before", before)), row("Account", account),
+    h("label", { class: "check" }, att, "Has an attachment"),
+    h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => { box.remove(); clearSearch(); loadList(); } }, "Clear"), h("button", { class: "btn primary", onclick: go }, "Search")));
+  $shell.querySelector(".search").append(box);
+  from.focus();
+}
+
+// ---- drafts: mail being written, kept on the server (every device sees them)
+async function loadDrafts() {
+  try { S.drafts = (await api("GET", "/api/drafts")).drafts; } catch { return; }
+  renderNav();
+}
+
+function renderDrafts() {
+  if (S.view !== "drafts" || searching()) return;
+  $listScroll.replaceChildren(...(S.drafts.length ? S.drafts.map((d) => h("div", { class: "msg", onclick: () => compose({ draft: d.id }) },
+    h("div", { class: "av draft" }, icon("pen")), h("div", { class: "from" }, d.to ? "To: " + d.to : "(no recipient yet)"),
+    h("div", { class: "date" }, fmtDate(d.updated), h("span", { class: "marks" }, d.files ? icon("clip") : null),
+      h("button", { class: "icon-btn draft-del", title: "Delete this draft", onclick: (e) => { e.stopPropagation(); if (confirm("Delete this draft?")) api("DELETE", `/api/drafts/${d.id}`).then(loadList).catch(fail); } }, icon("trash"))),
+    h("div", { class: "subj" }, d.subject || "(no subject)"),
+    h("div", { class: "snip" + (d.error ? " bad" : "") }, d.error ? `Not sent: ${d.error}` : d.snippet))) : [h("div", { class: "list-empty" }, "No drafts")]));
 }
 
 function folderOf(fid) {
@@ -417,23 +486,73 @@ function clickMessage(e, m, keepSel) {
 function selectedIds() { return S.sel.size ? [...S.sel] : S.current ? [S.current.id] : []; }
 
 // ------------------------------------------------------------------ reader
-let readTimer;
+let readTimer, convSeq = 0;
+
+// what an action on a row covers: a conversation's mails in this view, or just the newest one for flag and unread
+function covered(action, ids) {
+  if (["unread", "flag"].includes(action)) return ids;
+  return [...new Set(ids.flatMap((id) => S.list.find((m) => m.id === id)?.thread?.ids || [id]))];
+}
+
+// After a refresh a conversation's row may stand for a newer mail: the selection and the open mail follow it
+function followRow() {
+  const rowOf = (id) => S.list.some((m) => m.id === id) ? id : S.list.find((m) => m.thread?.ids.includes(id))?.id ?? id;
+  S.sel = new Set([...S.sel].map(rowOf));
+  const now = S.openRow == null ? null : rowOf(S.openRow);
+  if (now !== S.openRow) { S.openRow = now; refreshConv(); }
+}
+
+async function refreshConv() {
+  if (!S.current || !S.threads) return;
+  const id = S.current.id, my = ++convSeq;
+  let r;
+  try { r = await api("GET", `/api/messages/${id}/thread`); } catch { return; }
+  if (my !== convSeq || S.current?.id !== id) return;
+  S.conv = r.messages; drawConv();
+}
+
+// The other mails of the conversation, folded, above and below the open one
+function drawConv() {
+  const oldBox = $reader.querySelector(".conv.old"), newBox = $reader.querySelector(".conv.new");
+  if (!oldBox || !newBox) return;
+  const at = S.conv.findIndex((x) => x.id === S.current?.id);
+  const row = (x) => h("div", { class: "conv-row" + (x.seen ? "" : " unread"), onclick: () => openInConv(x.id) }, avatar(x.from_name, x.from, "av sm"),
+    h("b", {}, x.folder_special === "sent" ? "Me" : x.from_name || x.from), h("span", { class: "snip" }, x.snippet || x.subject), x.has_att ? icon("clip") : null, h("span", { class: "date" }, fmtDate(x.date)));
+  const older = at < 0 ? [] : S.conv.slice(0, at), newer = at < 0 ? [] : S.conv.slice(at + 1);
+  const some = older.length > 4 && !S.convAll;
+  oldBox.replaceChildren(...(some ? [h("div", { class: "conv-row more", onclick: () => { S.convAll = true; drawConv(); } }, `${older.length - 2} earlier messages`)] : []), ...(some ? older.slice(-2) : older).map(row));
+  newBox.replaceChildren(...newer.map(row));
+}
+
+async function openInConv(id) {
+  const row = S.openRow;
+  let m;
+  try { m = await api("GET", `/api/messages/${id}`); } catch (e) { return fail(e); }
+  if (S.openRow !== row) return;
+  S.current = m;
+  renderReader(m);
+  if (!m.seen) { S.conv.forEach((x) => { if (x.id === id) x.seen = true; }); act("read", [id], { quiet: true, single: true }); }
+}
 // clicked: read at once, however soon the next one is opened. Otherwise (arrow keys, the next mail after an archive,
 // a right-click) only after a moment, so passing over a mail doesn't mark it.
 async function openMessage(id, clicked) {
   clearTimeout(readTimer);
   const markNow = clicked && S.list.some((x) => x.id === id && !x.seen);
+  S.openRow = id; S.convAll = false;
+  // asked before the mails are marked read, so the ones that were new still show it
+  const talk = S.threads ? api("GET", `/api/messages/${id}/thread`).catch(() => null) : null;
   if (markNow) act("read", [id], { quiet: true });
   setMobile("m-read");
   $reader.replaceChildren(h("div", { class: "reader-empty" }, "Loading…"));
-  let m;
-  try { m = await api("GET", `/api/messages/${id}`); } catch (e) { $reader.replaceChildren(h("div", { class: "reader-empty" }, e.message)); return; }
+  let m, conv;
+  try { [m, conv] = await Promise.all([api("GET", `/api/messages/${id}`), talk]); } catch (e) { if (S.openRow === id) $reader.replaceChildren(h("div", { class: "reader-empty" }, e.message)); return; }
   if (clicked && !m.seen && !markNow) act("read", [id], { quiet: true });
   if (clicked) m.seen = true;
-  if (!S.sel.has(id)) return;
+  if (S.openRow !== id && !S.list.find((x) => x.id === S.openRow)?.thread?.ids.includes(id) || !S.sel.has(S.openRow)) return;
+  S.conv = conv?.messages || [];
   S.current = m;
   renderReader(m);
-  if (!m.seen) readTimer = setTimeout(() => act("read", [id], { quiet: true }), 800);
+  if (!m.seen || !clicked && S.list.some((x) => x.id === S.openRow && !x.seen)) readTimer = setTimeout(() => act("read", [S.openRow], { quiet: true }), 800);
 }
 
 function renderReader(m) {
@@ -453,13 +572,15 @@ function renderReader(m) {
     h("button", { class: "icon-btn", title: "More", onclick: (e) => messageMenu(e.currentTarget, m) }, icon("more")));
   const to = (m.to || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(", ");
   const cc = (m.cc || []).map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(", ");
-  const head = h("div", { class: "reader-head" }, h("h1", {}, m.subject || "(no subject)"),
+  const head = h("div", { class: "reader-head" },
     h("div", { class: "reader-from" }, avatar(m.from_name, m.from),
       h("div", { class: "who" }, h("b", {}, m.from_name || m.from), m.from_name ? h("span", { class: "addr" }, m.from) : null,
         h("div", { class: "meta" }, "To: ", to || "—", cc ? ` · Cc: ${cc}` : ""),
-        h("div", { class: "meta" }, `${m.folder_name} · ${m.account_email}`)),
+        h("div", { class: "meta" }, `${m.folder_name} · ${m.account_email}`, m.unsubscribe ? [" · ", unsubscribeLink(m)] : null)),
       h("div", { class: "when" }, fmtDate(m.date, true))));
-  const parts = [bar, head];
+  const parts = [bar, h("div", { class: "reader-subj" }, h("h1", {}, m.subject || "(no subject)")), h("div", { class: "conv old" }), head];
+  for (const c of m.event_changes || []) parts.push(changeNote(c));
+  if (m.has_invite) { const box = h("div", {}); parts.push(box); inviteCard(m, box); }
   if (m.spam_note && !m.spam_note.startsWith("suggest")) parts.push(h("div", { class: "spam-note" }, "MailHub spam filter: ", m.spam_note.replace(/^\w+: /, (s) => s.startsWith("rescue") ? "rescued from junk because " : s.startsWith("returned") ? "" : "moved to junk because ")));
   const frame = h("iframe", { class: "mail-frame", sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
     referrerpolicy: "no-referrer", src: `/api/messages/${m.id}/body`, title: "Message" });
@@ -479,9 +600,65 @@ function renderReader(m) {
       icon("clip"), h("span", { class: "n" }, a.name), h("span", { class: "s" }, fmtSize(a.size))))));
   }
   frame.addEventListener("load", () => fitFrame(frame));
-  parts.push(h("div", { class: "frame-wrap" }, frame));
+  parts.push(h("div", { class: "frame-wrap" }, frame), h("div", { class: "conv new" }));
   $reader.replaceChildren(...parts);
+  drawConv();
   $reader.scrollTop = 0;
+}
+
+// Leaving a mailing list, the way its mail says to
+function unsubscribeLink(m) {
+  const u = m.unsubscribe;
+  if (u.done) return h("span", {}, `Unsubscribed ${new Date(u.done * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`);
+  const a = h("a", { href: "#", class: "unsub", onclick: async (e) => {
+    e.preventDefault();
+    const who = m.from_name || m.from;
+    if (u.how === "link") {
+      if (confirm(`Unsubscribe from ${who}? This list only has a web page for it: ${new URL(u.url).hostname}`)) native.available ? native.open(u.url) : window.open(u.url, "_blank", "noopener");
+      return;
+    }
+    if (!confirm(`Unsubscribe from ${who}? MailHub asks the list to take ${m.account_email} off.`)) return;
+    a.replaceWith(wait);
+    try { await api("POST", `/api/messages/${m.id}/unsubscribe`); wait.textContent = "Unsubscribed"; toast(`Unsubscribed from ${who}. It can take the list a few days.`); }
+    catch (err) { wait.replaceWith(a); fail(err); }
+  } }, "Unsubscribe"), wait = h("span", {}, "Unsubscribing…");
+  return a;
+}
+
+// A later mail moved or cancelled an event: what changed, with Undo
+function changeNote(c) {
+  const box = h("div", { class: "event-note" }, icon("calendar"), h("div", { class: "grow" }, h("b", {}, c.title), h("div", {}, (c.cancelled ? "Cancelled, taken out of your calendar. It was " : "Changed in your calendar: ") + c.change)),
+    h("button", { class: "btn", onclick: async () => { try { await api("POST", `/api/calendar/events/${c.id}/revert`); box.remove(); toast("The event is as it was before"); } catch (e) { fail(e); } } }, "Undo"));
+  return box;
+}
+
+// An invitation: when, what else is on then, and an answer to the organizer
+async function inviteCard(m, box) {
+  let v;
+  try { v = (await api("GET", `/api/messages/${m.id}/invite`)).invite; } catch { return; }
+  if (!v || !box.isConnected) return;
+  const draw = (busy) => {
+    const t = (x) => new Date(x * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    const answer = async (a) => {
+      draw(a);
+      try {
+        const r = await api("POST", `/api/messages/${m.id}/invite`, { answer: a });
+        v.answer = a;
+        toast(r.note || (r.as_file ? `Told ${v.organizer_name || v.organizer} by mail. This account can't answer automatically, so they may have to note it themselves.`
+          : { accepted: "Accepted", tentative: "Answered: maybe", declined: "Declined, taken out of your calendar" }[a]), { ms: r.note || r.as_file ? 8000 : 0, error: !!r.note });
+      } catch (e) { fail(e); }
+      draw();
+    };
+    const clash = v.clashes == null ? null : v.clashes.length
+      ? h("div", { class: "clash" }, "You already have ", v.clashes.map((c, i) => [i ? ", " : "", h("b", {}, c.title), ` ${t(c.start)}–${t(c.end)}`]))
+      : v.past || v.all_day ? null : h("div", { class: "free" }, v.repeats ? "You're free at the first one" : "You're free then");
+    box.replaceChildren(h("div", { class: "invite" }, icon("calendar"), h("div", { class: "grow" }, h("b", {}, v.title),
+      h("div", {}, fmtWhen(v) + (v.all_day ? "" : `–${t(v.end)}`) + (v.repeats ? " · repeats" : "") + (v.location ? ` · ${v.location}` : "")),
+      h("div", { class: "sub" }, `From ${v.organizer_name || v.organizer}`), clash,
+      v.past ? h("div", { class: "sub" }, "This meeting is over.") : h("div", { class: "answers" }, [["accepted", "Accept"], ["tentative", "Maybe"], ["declined", "Decline"]].map(([a, l]) =>
+        h("button", { class: "btn" + (v.answer === a ? " on" : ""), disabled: !!busy, onclick: () => answer(a) }, busy === a ? "Sending…" : v.answer === a ? "✓ " + l : l))))));
+  };
+  draw();
 }
 
 function fitFrame(frame) {
@@ -530,6 +707,7 @@ function messageMenu(anchor, m) {
     { label: m.flagged ? "Remove flag" : "Flag", run: () => act(m.flagged ? "unflag" : "flag") },
     "-",
     { label: "Move to…", run: () => moveMenu(anchor, m) },
+    ...(S.conv.length > 1 && S.current?.id === m.id ? [{ label: "Delete only this message", run: () => act("delete", [m.id], { single: true }) }] : []),
     { label: "Delete permanently", run: () => { if (confirm("Delete permanently? This can't be undone.")) act("delete", null, { permanently: true }); } },
     "-",
     { label: "Download original (.eml)", run: () => { location.href = `/api/messages/${m.id}/raw`; } },
@@ -540,21 +718,34 @@ function messageMenu(anchor, m) {
 const ACT_LABEL = { archive: "Archived", delete: "Deleted", spam: "Moved to junk", notspam: "Moved to inbox", move: "Moved" };
 
 async function act(action, ids, opts = {}) {
-  ids = ids || selectedIds();
-  if (!ids.length) return;
+  const rows = ids || selectedIds();
+  if (!rows.length) return;
+  const { single, ...sent } = opts;
+  ids = single ? rows : covered(action, rows);
   if (action === "unread") clearTimeout(readTimer);
   const removes = ["archive", "delete", "spam", "notspam", "move"].includes(action);
   const prev = S.list.slice();
   if (removes) {
     const idx = S.list.findIndex((m) => ids.includes(m.id));
+    if (single) { // one mail of a conversation: the row stays, for the others
+      try {
+        const r = await api("POST", "/api/actions", { action, ids, ...sent });
+        toast(ACT_LABEL[action], r.undo ? { undo: async () => { await api("POST", "/api/undo", { token: r.undo }); loadList(); refreshConv(); } } : {});
+        const next = S.conv.filter((x) => !ids.includes(x.id)).pop();
+        S.conv = S.conv.filter((x) => !ids.includes(x.id));
+        if (next) await openInConv(next.id);
+        loadFolders(); loadList();
+      } catch (e) { fail(e); }
+      return;
+    }
     S.list = S.list.filter((m) => !ids.includes(m.id));
     S.sel.clear();
     renderList();
     const next = S.list[Math.min(idx, S.list.length - 1)];
-    if (next && !isMobile() && S.current && ids.includes(S.current.id)) { S.sel.add(next.id); renderList(); openMessage(next.id); }
-    else { S.current = null; $reader.replaceChildren(h("div", { class: "reader-empty" }, "Select a message")); setMobile(null); }
+    if (next && !isMobile() && S.current && (ids.includes(S.current.id) || rows.includes(S.openRow))) { S.sel.add(next.id); renderList(); openMessage(next.id); }
+    else { S.current = null; S.openRow = null; S.conv = []; $reader.replaceChildren(h("div", { class: "reader-empty" }, "Select a message")); setMobile(null); }
   } else {
-    for (const m of S.list) if (ids.includes(m.id)) {
+    for (const m of S.list) if (ids.includes(m.id) && !(single && m.thread?.count > 1)) {
       if (action === "read") m.seen = true; if (action === "unread") m.seen = false;
       if (action === "flag") m.flagged = true; if (action === "unflag") m.flagged = false;
     }
@@ -565,8 +756,8 @@ async function act(action, ids, opts = {}) {
     renderList();
   }
   try {
-    const r = await api("POST", "/api/actions", { action, ids, ...opts });
-    if (r.undo) toast(opts.label || `${ACT_LABEL[action] || "Done"}${ids.length > 1 ? ` (${ids.length})` : ""}`,
+    const r = await api("POST", "/api/actions", { action, ids, ...sent });
+    if (r.undo) toast(opts.label || `${ACT_LABEL[action] || "Done"}${rows.length > 1 ? ` (${rows.length})` : ""}`,
       { undo: async () => { await api("POST", "/api/undo", { token: r.undo }); loadList(); loadFolders(); } });
     else if (!opts.quiet && removes) toast(ACT_LABEL[action] || "Done");
     loadFolders();
@@ -592,45 +783,60 @@ const hasFiles = (e) => !!e.dataTransfer?.types.includes("Files");
 // a file dropped outside a message being written must not replace the app with the file
 for (const t of ["dragover", "drop"]) window.addEventListener(t, (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "none"; } });
 
-async function compose({ mode, msg, to }) {
+async function compose({ mode, msg, to, draft }) {
   if (!S.accounts.length) { toast("Add a mail account first"); settings("accounts"); return; }
-  let q = null;
-  if (msg) { try { q = await api("GET", `/api/messages/${msg.id}/quote`); } catch (e) { return fail(e); } }
+  let q = null, d = null;
+  if (draft) {
+    try { d = await api("GET", `/api/drafts/${draft}`); } catch (e) { loadDrafts(); return fail(e); }
+    mode = d.mode === "new" ? undefined : d.mode;
+    msg = d.source_id ? { id: d.source_id } : null;
+    // the original may be gone since: the draft has its text, only a forward's attachments come from it
+    if (mode === "forward" && msg) q = await api("GET", `/api/messages/${msg.id}/quote`).catch(() => null);
+    if (mode === "forward" && !q && d.include_attachments) toast("The forwarded mail is gone, so its attachments can't be sent", { error: true });
+  } else if (msg) { try { q = await api("GET", `/api/messages/${msg.id}/quote`); } catch (e) { return fail(e); } }
   const fromSel = h("select", {}, S.accounts.map((a) => h("option", { value: a.id }, `${a.name} <${a.email}>`)));
-  if (q) fromSel.value = q.account_id;
+  if (d) { if (S.accounts.some((a) => a.id === d.account_id)) fromSel.value = d.account_id; }
+  else if (q) fromSel.value = q.account_id;
   else if (S.current) fromSel.value = S.current.account_id;
   const fmt = (lst) => lst.map((a) => a.name ? `${a.name} <${a.email}>` : a.email).join(", ");
-  const toIn = h("input", { type: "text", value: to || (q && mode !== "forward" ? fmt(q.reply_to) : "") });
-  const ccIn = h("input", { type: "text", value: q && mode === "replyall" ? fmt(q.reply_all_cc) : "" });
-  const bccIn = h("input", { type: "text" });
+  const toIn = h("input", { type: "text", value: d ? d.to : to || (q && mode !== "forward" ? fmt(q.reply_to) : "") });
+  const ccIn = h("input", { type: "text", value: d ? d.cc : q && mode === "replyall" ? fmt(q.reply_all_cc) : "" });
+  const bccIn = h("input", { type: "text", value: d ? d.bcc : "" });
   [toIn, ccIn, bccIn].forEach(addressSuggest);
   const pre = { reply: "Re: ", replyall: "Re: ", forward: "Fwd: " }[mode] || "";
-  const subj = q ? (new RegExp("^" + pre.trim().replace(":", "\\s*:"), "i").test(q.subject) ? q.subject : pre + q.subject) : "";
+  const subj = d ? d.subject : q ? (new RegExp("^" + pre.trim().replace(":", "\\s*:"), "i").test(q.subject) ? q.subject : pre + q.subject) : "";
   const subjIn = h("input", { type: "text", value: subj });
   const editor = h("div", { class: "editor", contenteditable: "true" });
   // the From account's signature, below a blank line; it follows the From choice until the user edits it
-  const sigBox = h("div", { class: "mh-signature" });
+  let sigBox = h("div", { class: "mh-signature" });
   let sigShown = "";
   const setSig = () => {
-    if (sigBox.isConnected && sigBox.innerHTML !== sigShown) return; // the user changed it: leave it alone
+    if (sigBox.innerHTML !== sigShown && (sigShown || sigBox.innerHTML)) return; // the user changed it: leave it alone
     const sig = S.accounts.find((a) => a.id === +fromSel.value)?.signature || "";
     sigBox.replaceChildren(...(sig ? [h("br"), inertNodes(sig)] : []));
     sigShown = sigBox.innerHTML;
   };
   setSig();
   fromSel.addEventListener("change", setSig);
-  editor.append(h("br"), sigBox);
+  if (d) {
+    editor.append(inertNodes(d.html));
+    const kept = editor.querySelector(".mh-signature");
+    if (kept) { if (kept.innerHTML !== sigShown) sigShown = "edited"; sigBox = kept; }
+    else sigShown = "edited"; // the signature was taken out: From doesn't bring it back
+  } else editor.append(h("br"), sigBox);
   let quoted = null;
-  if (q) {
+  if (d) {
+    if (d.quote) { quoted = h("div", { class: "quoted", contenteditable: "true" }); quoted.append(inertNodes(d.quote)); }
+  } else if (q) {
     // quoted original: rendered in a sandboxed frame-less container with scripts already stripped server side.
     quoted = h("div", { class: "quoted", contenteditable: "true" });
     // <style>/<link>/<base> would restyle or redirect the whole app page, so the quote keeps inline styles only
     quoted.append(inertNodes(mode === "forward" ? q.forward_html : q.reply_html));
   }
-  const files = [];
+  const files = d ? d.files.map((f) => ({ ...f, fid: f.id })) : []; // File objects, or a draft's files still on the server
   const chips = h("div", { class: "chips" });
   const fwdAtts = mode === "forward" && q?.attachments?.length;
-  let includeFwd = !!fwdAtts;
+  let includeFwd = !!fwdAtts && (!d || d.include_attachments);
   // more than the From account's provider takes: say so now, not after Send (the server checks it too)
   const tooBig = h("div", { class: "too-big", style: { display: "none" } });
   const overLimit = () => {
@@ -649,8 +855,8 @@ async function compose({ mode, msg, to }) {
   fromSel.addEventListener("change", checkSize);
   const renderChips = () => {
     chips.replaceChildren(
-      ...(fwdAtts && includeFwd ? q.attachments.map((a) => h("span", { class: "chip" }, a.name, h("button", { onclick: () => { includeFwd = false; renderChips(); } }, "×"))) : []),
-      ...files.map((f, i) => h("span", { class: "chip" }, `${f.name} (${fmtSize(f.size)})`, h("button", { onclick: () => { files.splice(i, 1); renderChips(); } }, "×"))));
+      ...(fwdAtts && includeFwd ? q.attachments.map((a) => h("span", { class: "chip" }, a.name, h("button", { onclick: () => { includeFwd = false; renderChips(); changed(); } }, "×"))) : []),
+      ...files.map((f, i) => h("span", { class: "chip" }, `${f.name} (${fmtSize(f.size)})`, h("button", { onclick: () => { files.splice(i, 1); renderChips(); changed(); } }, "×"))));
     checkSize();
   };
   // from the Attach button, a drop or a paste; the server takes about 40 MB in one message
@@ -659,14 +865,15 @@ async function compose({ mode, msg, to }) {
       if (files.reduce((n, x) => n + x.size, f.size) > 40e6) { toast(`${f.name} is too big: attachments can be 40 MB in all`, { error: true }); continue; }
       files.push(f);
     }
-    renderChips();
+    renderChips(); changed();
     if (list.length) chips.scrollIntoView({ block: "nearest" });
   };
   const fileIn = h("input", { type: "file", multiple: true, style: { display: "none" }, onchange: () => { addFiles([...fileIn.files]); fileIn.value = ""; } });
   const err = h("div", { class: "error" });
-  const showCc = mode === "replyall" && ccIn.value;
+  const saved = h("span", { class: "help saved" });
+  const showCc = ccIn.value;
   const ccRow = h("div", { class: "crow", style: { display: showCc ? "" : "none" } }, h("span", {}, "Cc"), ccIn);
-  const bccRow = h("div", { class: "crow", style: { display: "none" } }, h("span", {}, "Bcc"), bccIn);
+  const bccRow = h("div", { class: "crow", style: { display: bccIn.value ? "" : "none" } }, h("span", {}, "Bcc"), bccIn);
   const cmd = (c, v) => () => { editor.focus(); document.execCommand(c, false, v); };
   const availBox = h("div", { class: "avail-box", style: { display: "none" } });
   const showAvail = () => {
@@ -684,7 +891,7 @@ async function compose({ mode, msg, to }) {
   renderChips();
   const overlay = h("div", { class: "overlay" }, h("div", { class: "modal" },
     h("div", { class: "modal-head" }, h("h3", {}, { reply: "Reply", replyall: "Reply all", forward: "Forward" }[mode] || "New message"),
-      h("button", { class: "icon-btn", onclick: close, title: "Discard" }, icon("close"))),
+      h("button", { class: "icon-btn", onclick: () => keep(), title: "Close (kept in Drafts)" }, icon("close"))),
     h("div", { class: "modal-body" },
       h("div", { class: "crow" }, h("span", {}, "From"), fromSel),
       h("div", { class: "crow" }, h("span", {}, "To"), toIn,
@@ -700,8 +907,9 @@ async function compose({ mode, msg, to }) {
         h("button", { class: "icon-btn", onclick: () => { const u = prompt("Link address"); if (u) cmd("createLink", u)(); }, title: "Link" }, "Link"),
         h("button", { class: "icon-btn", onclick: () => fileIn.click(), title: "Attach" }, icon("clip"), "Attach"), fileIn),
       chips, tooBig, editor, quoted),
-    h("div", { class: "modal-foot" }, err, h("div", { class: "spacer" }),
-      h("button", { class: "btn", onclick: close }, "Discard"), laterBtn, sendBtn)));
+    h("div", { class: "modal-foot" }, err, saved, h("div", { class: "spacer" }),
+      h("button", { class: "btn", onclick: () => discard() }, "Discard"), laterBtn, sendBtn)));
+  if (d?.error) err.textContent = `Not sent: ${d.error}`;
   document.body.append(overlay);
   (toIn.value ? editor : toIn).focus();
   // files dropped anywhere on the window attach to this message (capture: before the editor inserts them itself)
@@ -723,9 +931,68 @@ async function compose({ mode, msg, to }) {
     if (!cb?.files.length || cb.types.includes("text/plain")) return;
     e.preventDefault(); e.stopPropagation(); addFiles([...cb.files]);
   }, true);
-  overlay.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); if (e.key === "Escape") close(); });
+  overlay.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); if (e.key === "Escape") keep(); });
 
-  function close() { overlay.remove(); }
+  // ---- the draft: saved a moment after each change, one save at a time
+  const content = () => ({ account_id: +fromSel.value, to: toIn.value, cc: ccIn.value, bcc: bccIn.value, subject: subjIn.value, html: editor.innerHTML,
+    quote: quoted ? quoted.innerHTML : "", mode: mode || "new", source_id: msg?.id || null, include_attachments: includeFwd });
+  const mark = () => JSON.stringify([content(), files.map((f) => [f.name, f.size])]);
+  let draftId = d?.id || null, rev = d?.rev || null, last = mark(), chain = Promise.resolve(), timer, over = false;
+  const onServer = new Set(files.map((f) => f.fid));
+  function changed() { clearTimeout(timer); if (!over) timer = setTimeout(save, 1200); }
+  function save() {
+    clearTimeout(timer);
+    chain = chain.then(async () => {
+      const now = mark();
+      if (over || now === last) return;
+      try {
+        const r = await api("POST", "/api/drafts", { ...content(), id: draftId, rev }).catch(async (e) => {
+          if (!draftId || !/another device|not found/.test(e.message)) throw e;
+          // changed (or deleted) somewhere else meanwhile: nothing is overwritten, this copy becomes a draft of its own
+          for (const f of files) { if (f.fid && !(f instanceof File)) f.data = await fileData(f); f.fid = null; }
+          onServer.clear();
+          toast("This draft was also changed on another device, so both are kept");
+          return api("POST", "/api/drafts", { ...content(), id: null });
+        });
+        draftId = r.id; rev = r.rev;
+        for (const fid of [...onServer]) if (!files.some((f) => f.fid === fid)) { await api("DELETE", `/api/drafts/${draftId}/files/${fid}`); onServer.delete(fid); }
+        for (const f of files) if (!f.fid) { f.fid = (await api("POST", `/api/drafts/${draftId}/files`, { name: f.name, type: f.type, data: await fileData(f) })).id; onServer.add(f.fid); }
+        last = now; saved.textContent = "Saved in Drafts";
+      } catch (e) { saved.textContent = "Not saved yet"; if (!over) timer = setTimeout(save, 10000); }
+    });
+    return chain;
+  }
+  // base64 of an attachment: a file picked here, or one kept with the draft
+  async function fileData(f) {
+    if (f.data) return f.data;
+    let blob = f;
+    if (!(f instanceof File)) {
+      const r = await fetch(`/api/drafts/${draftId}/files/${f.fid}`, { credentials: "same-origin" });
+      if (!r.ok) throw new Error(`Couldn't read ${f.name} from the draft`);
+      blob = await r.blob();
+    }
+    return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result.split(",")[1] || ""); r.onerror = rej; r.readAsDataURL(blob); });
+  }
+  overlay.addEventListener("input", changed);
+  overlay.addEventListener("change", changed);
+  const onHide = () => { if (document.visibilityState === "hidden") save(); };
+  document.addEventListener("visibilitychange", onHide);
+  function close() { over = true; clearTimeout(timer); document.removeEventListener("visibilitychange", onHide); overlay.remove(); }
+  async function keep() { // the X and Escape: nothing typed is ever lost
+    if (busy) return;
+    const now = mark();
+    await save();
+    if (now !== last) { err.textContent = "Couldn't save this draft. Check the connection, or press Discard."; return; }
+    const had = draftId;
+    close();
+    if (had) { toast("Saved in Drafts"); if (S.view === "drafts") loadList(); else loadDrafts(); }
+  }
+  async function discard() {
+    if (busy || (draftId || mark() !== last) && !confirm("Discard this message?")) return;
+    close();
+    await chain;
+    if (draftId) api("DELETE", `/api/drafts/${draftId}`).then(() => { if (S.view === "drafts") loadList(); }).catch(() => {});
+  }
   // Send later: 8:00 on the first recipient's next business day in their time zone, or a time of your own
   async function sendLaterMenu() {
     document.querySelector(".later-menu")?.remove();
@@ -758,21 +1025,24 @@ async function compose({ mode, msg, to }) {
     busy = true;
     sendBtn.disabled = true; laterBtn.disabled = true; sendBtn.textContent = sendAt ? "Scheduling…" : "Sending…";
     try {
-      const atts = await Promise.all(files.map((f) => new Promise((res, rej) => {
-        const r = new FileReader();
-        r.onload = () => res({ name: f.name, type: f.type || "application/octet-stream", data: r.result.split(",")[1] || "" });
-        r.onerror = rej; r.readAsDataURL(f);
-      })));
+      clearTimeout(timer);
+      await chain;
+      const atts = await Promise.all(files.map(async (f) => ({ name: f.name, type: f.type || "application/octet-stream", data: await fileData(f) })));
       const html = editor.innerHTML + (quoted ? "<br>" + quoted.innerHTML : "");
-      await api("POST", "/api/send", {
+      const r = await api("POST", "/api/send", {
         account_id: +fromSel.value, to: toIn.value, cc: ccIn.value, bcc: bccIn.value, subject: subjIn.value, html,
-        reply_to_id: mode === "reply" || mode === "replyall" ? msg.id : null,
-        forward_of: mode === "forward" ? msg.id : null, include_attachments: includeFwd, attachments: atts,
-        send_at: sendAt || null,
+        reply_to_id: msg && (mode === "reply" || mode === "replyall") ? msg.id : null,
+        forward_of: mode === "forward" && q ? msg.id : null, include_attachments: includeFwd, attachments: atts,
+        send_at: sendAt || null, undo_s: sendAt ? null : 10, draft: { ...content(), id: draftId },
       });
       close();
       if (sendAt) { toast(`Scheduled for ${new Date(sendAt * 1000).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}`); loadScheduled(); }
-      else toast("Sent");
+      else if (r.undo) {
+        S.sending.add(r.undo);
+        toast("Sending…", { ms: r.wait * 1000, quietUndo: true, undo: async () => {
+          const u = await api("POST", `/api/send/${r.undo}/undo`); S.sending.delete(r.undo); compose({ draft: u.draft });
+        } });
+      } else toast("Sent");
     } catch (e) { err.textContent = e.message; sendBtn.textContent = "Send"; busy = false; checkSize(); }
   }
 }
@@ -1215,7 +1485,9 @@ async function tabProfile(body) {
   const old = h("input", { type: "password", autocomplete: "current-password" });
   const nw = h("input", { type: "password", autocomplete: "new-password" });
   const name = h("input", { type: "text", value: S.me.display });
+  const talks = h("input", { type: "checkbox", checked: S.threads, onchange: () => { S.threads = talks.checked; localStorage.threads = S.threads ? "1" : "0"; S.conv = []; loadList(); } });
   body.replaceChildren(
+    h("label", { style: { display: "flex", gap: "8px", alignItems: "center", margin: "4px 0 14px" } }, talks, "Group mail into conversations (on this device)"),
     h("label", { class: "field" }, h("span", {}, "Display name"), name),
     h("button", { class: "btn", onclick: () => api("PATCH", "/api/me", { display: name.value }).then(() => { S.me.display = name.value; toast("Saved"); }).catch(fail) }, "Save name"),
     h("h4", {}, "Change password"),
@@ -1254,7 +1526,7 @@ async function tabServer(body) {
 
 // ------------------------------------------------------------------ live updates and notifications
 let ws, wsRetry = 1000;
-const refreshSoon = debounce(() => { loadFolders(); if (!S.search) loadList(); }, 700);
+const refreshSoon = debounce(() => { loadFolders(); if (!searching() && S.view !== "drafts") loadList(); }, 700);
 
 function connectEvents() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -1263,7 +1535,16 @@ function connectEvents() {
   ws.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.type === "new") notify(ev);
-    if (ev.type === "calendar") toast(`${{ added: "Added to calendar", updated: "Calendar updated", cancelled: "Cancelled, removed from calendar" }[ev.action] || "Calendar"}: ${ev.title}`);
+    if (ev.type === "drafts") { S.view === "drafts" && !searching() ? loadList() : loadDrafts(); return; }
+    if (ev.type === "sent") {
+      if (ev.status === "failed") toast(`Not sent: ${ev.subject || "(no subject)"} (${ev.error})`, { error: true, ms: 15000, action: ev.draft ? { label: "Open", run: () => compose({ draft: ev.draft }) } : null });
+      else if (S.sending.delete(ev.id)) toast("Sent");
+    }
+    if (ev.type === "calendar" && CAL.mode === "trips" && S.app === "calendar") loadTrips();
+    if (ev.type === "calendar" && ["declined", "reverted"].includes(ev.action)) { /* the user did that just now */ }
+    else if (ev.type === "calendar" && ev.change) toast(`${ev.action === "cancelled" ? "Cancelled" : "Changed"}: ${ev.title}. ${ev.change}`,
+      { ms: 15000, undo: () => api("POST", `/api/calendar/events/${ev.id}/revert`) });
+    else if (ev.type === "calendar") toast(`${{ added: "Added to calendar", updated: "Calendar updated", cancelled: "Cancelled, removed from calendar" }[ev.action] || "Calendar"}: ${ev.title}`);
     if (ev.type === "scheduled") { toast(ev.status === "sent" ? `Sent as scheduled: ${ev.subject || "(no subject)"}` : `Scheduled mail failed: ${ev.subject || ""} (${ev.error})`, { error: ev.status !== "sent" }); loadScheduled(); }
     if (ev.type === "spam") toast(`${ev.action === "rescue" ? "Rescued from junk" : "Moved to junk"}: ${ev.subject || ev.from}`);
     refreshSoon();
@@ -1313,7 +1594,7 @@ window.addEventListener("online", resume);
 // ------------------------------------------------------------------ keyboard
 document.addEventListener("keydown", (e) => {
   if (!S.me || e.target.closest("input, textarea, select, [contenteditable]") || document.querySelector(".overlay")) return;
-  const idx = S.list.findIndex((m) => S.current && m.id === S.current.id);
+  const idx = S.list.findIndex((m) => S.current && m.id === S.openRow);
   const go = (i) => { const m = S.list[i]; if (m) { S.sel = new Set([m.id]); renderList(); openMessage(m.id); document.querySelector(`.msg[data-id="${m.id}"]`)?.scrollIntoView({ block: "nearest" }); } };
   switch (e.key) {
     case "j": case "ArrowDown": go(idx + 1); break;
@@ -1335,7 +1616,7 @@ document.addEventListener("keydown", (e) => {
 boot();
 
 // ------------------------------------------------------------------ calendar view (left rail: Mail, Calendar, Settings)
-const CAL = { day0: null, days: 7, data: null, hidden: new Set(JSON.parse(localStorage.calHidden || "[]")) };
+const CAL = { mode: "days", trips: null, day0: null, days: 7, data: null, hidden: new Set(JSON.parse(localStorage.calHidden || "[]")) };
 const HOUR_PX = 44;
 const startOfDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
@@ -1349,12 +1630,14 @@ function setApp(which) {
   if (which === "screening") { renderScreening(); loadScreening(); }
   $rail.querySelectorAll(".rail-btn").forEach((b) => b.classList.toggle("active", b.dataset.app === which));
   if (which === "calendar") {
-    if (!CAL.day0) calToday();
+    if (CAL.mode === "trips") loadTrips();
+    else if (!CAL.day0) calToday();
     else loadCal();
   }
 }
 
 function calToday() {
+  CAL.mode = "days";
   const narrow = window.innerWidth < 760;
   CAL.days = narrow ? 1 : 7;
   const t = startOfDay(new Date());
@@ -1367,7 +1650,7 @@ async function loadCal() {
   drawCal(true);
   try { CAL.data = await api("GET", `/api/calendar/view?start=${start / 1000}&end=${end / 1000}`); }
   catch (e) { CAL.data = { calendars: [], events: [], error: e.message }; }
-  if (+start === +CAL.day0) drawCal(false);
+  if (+start === +CAL.day0 && CAL.mode === "days") drawCal(false);
 }
 
 function drawCal(loading) {
@@ -1381,8 +1664,7 @@ function drawCal(loading) {
     h("button", { class: "icon-btn", title: "Previous", onclick: () => { CAL.day0 = addDays(CAL.day0, -CAL.days); loadCal(); } }, icon("back")),
     h("button", { class: "icon-btn flip", title: "Next", onclick: () => { CAL.day0 = addDays(CAL.day0, CAL.days); loadCal(); } }, icon("back")),
     h("h2", {}, title), loading ? h("span", { class: "help" }, "Loading…") : null, h("div", { class: "spacer" }),
-    h("div", { class: "seg desktop-only" }, [[1, "Day"], [7, "Week"]].map(([n, l]) => h("button", { class: "btn" + (CAL.days === n ? " primary" : ""),
-      onclick: () => { CAL.days = n; if (n === 7) CAL.day0 = addDays(CAL.day0, -((CAL.day0.getDay() + 6) % 7)); loadCal(); } }, l))));
+    calModes());
   if (d.connected === false) {
     $cal.replaceChildren(head, h("div", { class: "cal-empty" }, h("p", {}, "No calendar is connected yet."),
       h("button", { class: "btn primary", onclick: () => settings("calendar") }, "Connect a calendar")));
@@ -1457,12 +1739,65 @@ function drawCal(loading) {
   requestAnimationFrame(() => { scroller.scrollTop = 7 * HOUR_PX - 10; });
 }
 
+function calModes() {
+  const trips = CAL.mode === "trips";
+  return h("div", { class: "seg" }, [[1, "Day"], [7, "Week"]].map(([n, l]) => h("button", { class: "btn" + (n === 7 ? " desktop-only" : "") + (!trips && CAL.days === n ? " primary" : ""),
+    onclick: () => { CAL.mode = "days"; CAL.days = n; CAL.day0 = CAL.day0 || startOfDay(new Date()); if (n === 7) CAL.day0 = addDays(CAL.day0, -((CAL.day0.getDay() + 6) % 7)); loadCal(); } }, l)),
+    h("button", { class: "btn" + (trips ? " primary" : ""), onclick: () => { CAL.mode = "trips"; loadTrips(); } }, "Trips"));
+}
+
+// ---- trips: flights, hotels and bookings from mail, each time on the clock of the place it happens in
+const wallTime = (w) => new Date(`${w.date}T${w.time}`).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const wallDay = (iso, o = { weekday: "long", month: "long", day: "numeric" }) => new Date(iso + "T00:00").toLocaleDateString(undefined, o);
+const dayGap = (a, b) => Math.round((new Date(b.date + "T00:00Z") - new Date(a.date + "T00:00Z")) / 864e5);
+const plusDays = (a, b) => { const n = dayGap(a, b); return n ? h("sup", { title: wallDay(b.date) }, n > 0 ? `+${n}` : `−${-n}`) : null; };
+const howLong = (min) => `${Math.floor(min / 60) ? Math.floor(min / 60) + " h " : ""}${min % 60 ? min % 60 + " min" : ""}`.trim();
+
+async function loadTrips() {
+  drawTrips();
+  try { CAL.trips = (await api("GET", "/api/trips")).trips; CAL.tripError = ""; } catch (e) { CAL.trips = CAL.trips || []; CAL.tripError = e.message; }
+  if (CAL.mode === "trips") drawTrips();
+}
+
+function drawTrips() {
+  const head = h("div", { class: "cal-head" }, h("h2", {}, "Trips"), CAL.trips ? null : h("span", { class: "help" }, "Loading…"), h("div", { class: "spacer" }), calModes());
+  const list = CAL.trips || [], now = list.filter((t) => !t.past), past = list.filter((t) => t.past);
+  $cal.replaceChildren(head, h("div", { class: "trips" }, CAL.tripError ? h("p", { class: "error" }, CAL.tripError) : null,
+    CAL.trips && !list.length ? h("div", { class: "cal-empty" }, "No trips yet. Flights, trains and hotels from your mail show up here.") : null,
+    now.map(tripCard), past.length ? h("h3", {}, "Past") : null, past.map(tripCard)));
+}
+
+function tripCard(t) {
+  const short = { month: "short", day: "numeric" };
+  const out = h("div", { class: "trip" + (t.past ? " past" : "") }, h("div", { class: "trip-head" }, h("h3", {}, t.title),
+    h("span", { class: "help" }, `${wallDay(t.first_day, short)}${t.last_day !== t.first_day ? ` – ${wallDay(t.last_day, short)}` : ""}`)));
+  let day = "";
+  for (const i of t.items) {
+    if (i.starts.date !== day) { day = i.starts.date; out.append(h("div", { class: "trip-day" }, wallDay(day))); }
+    const bits = [i.code, i.terminal ? `Terminal ${i.terminal}` : null, i.gate ? `Gate ${i.gate}` : null, i.seat ? `Seat ${i.seat}` : null,
+      i.kind === "flight" && i.end_known ? howLong(Math.round((i.end - i.start) / 60)) : null, i.kind !== "flight" ? i.location : null];
+    const place = (city, code, w, term) => h("div", { class: "leg" }, h("div", { class: "t" }, w ? wallTime(w) : "–", w ? plusDays(i.starts, w) : null),
+      h("div", {}, city || code, city ? h("span", { class: "code" }, code) : null), term ? h("div", { class: "help" }, `Terminal ${term}`) : null);
+    if (i.layover) out.append(h("div", { class: "layover" }, `${howLong(i.layover)} in ${i.from_city || i.from}`));
+    const main = i.kind === "flight" && i.from ? h("div", { class: "legs" }, place(i.from_city, i.from, i.starts), h("div", { class: "arrow" }, "→"), place(i.to_city, i.to, i.end_known ? i.ends : null, i.arrival_terminal))
+      : h("div", {}, h("b", {}, i.title), h("div", {}, i.kind === "hotel" ? `${i.all_day ? "" : `Check-in ${wallTime(i.starts)}, `}${i.all_day ? "Until" : "check-out"} ${wallDay(i.ends.date, short)}${i.all_day ? "" : `, ${wallTime(i.ends)}`}`
+        : i.all_day ? "All day" : wallTime(i.starts) + (i.ends ? `–${wallTime(i.ends)}` : "")));
+    out.append(h("div", { class: "trip-item", title: "Open the mail", onclick: () => { setApp("mail"); S.sel = new Set([i.message_id]); openMessage(i.message_id, true); } },
+      h("div", { class: "ic" }, icon({ flight: "plane", hotel: "bed", train: "train", bus: "train" }[i.kind] || "calendar")),
+      h("div", { class: "grow" }, main, h("div", { class: "help" }, bits.filter(Boolean).join(" · "), i.changed ? h("span", { class: "badge" }, "Changed") : null)),
+      i.confirmation ? h("button", { class: "btn conf", title: "Copy the confirmation code", onclick: (e) => { e.stopPropagation(); navigator.clipboard?.writeText(i.confirmation).then(() => toast("Copied")).catch(() => {}); } }, i.confirmation) : null));
+  }
+  return out;
+}
+
 function evChip(e, color, timed = false) {
+  const f = e.flight && e.flight.departs && e.flight.arrives ? e.flight : null;
   const t = (s) => new Date(s * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   return h("div", { class: "cal-ev" + (timed ? " timed" : "") + (e.free ? " free" : ""), style: { "--c": color[e.calendar] },
     title: `${e.title}${e.all_day ? "" : ` · ${t(e.start)}–${t(e.end)}`}${e.location ? ` · ${e.location}` : ""}`,
     onclick: (ev) => { ev.stopPropagation(); eventDetails(e, color); } },
-    h("b", {}, e.title), timed ? h("span", {}, ` ${t(e.start)}`) : null, timed && e.location ? h("div", { class: "loc" }, e.location) : null);
+    h("b", {}, e.title), timed ? h("span", {}, ` ${t(e.start)}`) : null,
+    timed && f ? h("div", { class: "loc" }, `${wallTime(f.departs)} ${f.from} → ${wallTime(f.arrives)}`, plusDays(f.departs, f.arrives), ` ${f.to}`) : null, timed && !f && e.location ? h("div", { class: "loc" }, e.location) : null);
 }
 
 function eventDetails(e, color) {
@@ -1482,6 +1817,8 @@ function eventDetails(e, color) {
       h("button", { class: "icon-btn", onclick: () => overlay.remove() }, icon("close"))),
     h("div", { class: "modal-body" },
       h("p", {}, when, e.recurring ? " · repeats" : ""),
+      e.flight?.departs ? h("div", { class: "local-times" }, [["Departs", e.flight.departs, e.flight.from, e.flight.terminal], ["Arrives", e.flight.arrives, e.flight.to, e.flight.arrival_terminal]].filter((x) => x[1]).map(([l, w, code, term]) =>
+        h("div", {}, h("span", { class: "help" }, l), h("b", {}, wallTime(w)), ` ${wallDay(w.date, { weekday: "short", month: "short", day: "numeric" })}, ${code} time${term ? ` · Terminal ${term}` : ""}`))) : null,
       e.location ? h("p", {}, e.location) : null,
       e.notes ? h("p", { class: "cal-notes" }, e.notes) : null,
       h("p", { class: "help" }, cal ? cal.name : "")),

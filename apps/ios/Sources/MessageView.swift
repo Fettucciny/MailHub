@@ -3,19 +3,61 @@ import SafariServices
 import SwiftUI
 import WebKit
 
-/// One message: header, the body exactly as the server renders it (its own sanitised HTML page, in a web view),
-/// attachments, and a bottom bar of actions.
+/// A mail with the rest of its conversation: one mail is open, the others are folded above and below it.
 struct MessageView: View {
     let id: Int
     let summary: MessageSummary?
+    @EnvironmentObject var model: AppModel
+    @AppStorage("threads") private var threads = true
+    @State private var shown: Int?
+    @State private var conversation: [MessageSummary] = []
+
+    var body: some View {
+        let open = shown ?? id
+        MessagePane(id: open, summary: conversation.first { $0.id == open } ?? (open == id ? summary : nil),
+                    covers: summary?.covers ?? [id], conversation: conversation) { next in
+            if conversation.first(where: { $0.id == next })?.seen == false { model.markRead([next]) }
+            if let i = conversation.firstIndex(where: { $0.id == next }) { conversation[i].seen = true }
+            withAnimation(.smooth) { shown = next }
+        } removed: { gone in
+            conversation.removeAll { $0.id == gone }
+            guard let next = conversation.last else { return false }
+            withAnimation(.smooth) { shown = next.id }
+            return true
+        }
+        .id(open)
+        .task {
+            // fetched before the mails are marked read, so the new ones still show it; opening always marks them,
+            // also when this is left before the answer comes
+            var page: ConversationPage?
+            if threads { page = try? await API.get("api/messages/\(id)/thread", as: ConversationPage.self) }
+            if summary?.seen != true { model.markRead(summary?.covers ?? [id]) }
+            if let page, page.messages.count > 1 { withAnimation(.smooth) { conversation = page.messages } }
+        }
+    }
+}
+
+/// One message: header, the body exactly as the server renders it (its own sanitised HTML page, in a web view),
+/// attachments, and a bottom bar of actions.
+struct MessagePane: View {
+    let id: Int
+    let summary: MessageSummary?
+    /// The mails Archive, Delete and Junk move: the whole conversation of the list's row.
+    let covers: [Int]
+    let conversation: [MessageSummary]
+    let show: (Int) -> Void
+    /// One mail of the conversation was deleted; false when none is left to show.
+    let removed: (Int) -> Bool
     @EnvironmentObject var store: MailStore
+    @State private var allOlder = false
+    @State private var askUnsubscribe = false
+    @State private var unsubscribed: String?
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var detail: MessageDetail?
     @State private var error: String?
     @State private var bodyHeight: CGFloat = 120
     @State private var bodyReady = false
-    @State private var compose: ComposeView.Draft?
     @State private var preview: URL?
     @State private var showDetails = false
     @State private var working = false
@@ -28,7 +70,17 @@ struct MessageView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                Text(detail?.subject ?? summary?.subject ?? "")
+                    .font(.title3.bold())
+                    .textSelection(.enabled)
+                    .padding(.horizontal)
+                folded(older, collapsed: older.count > 4 && !allOlder)
                 header
+                if let error { Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal) }
+                ForEach(detail?.eventChanges ?? []) { c in
+                    EventChangeCard(change: c) { withAnimation(.smooth) { detail?.eventChanges?.removeAll { $0.id == c.id } } }
+                }
+                if detail?.hasInvite == true { InviteCard(messageId: id) }
                 if detail?.suspicious == true {
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Careful: this message looks like phishing or a scam", systemImage: "exclamationmark.shield.fill")
@@ -81,6 +133,7 @@ struct MessageView: View {
                     .opacity(bodyReady ? 1 : 0)
                     .overlay(alignment: .top) { if !bodyReady { ProgressView().padding(.top, 30) } }
                     .animation(.smooth(duration: 0.3), value: bodyReady)
+                folded(newer, collapsed: false)
             }
             .padding(.vertical)
         }
@@ -92,32 +145,37 @@ struct MessageView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .bottomBar) {
-                Button { Task { await act("archive", leave: true) } } label: { Label("Archive", systemImage: "archivebox") }
-                Button { Task { await act("delete", leave: true) } } label: { Label("Delete", systemImage: "trash") }
+                Button { Task { await act("archive", leave: true, all: true) } } label: { Label("Archive", systemImage: "archivebox") }
+                Button { Task { await act("delete", leave: true, all: true) } } label: { Label("Delete", systemImage: "trash") }
                 Button { Task { await toggleFlag() } } label: {
                     Label(detail?.flagged == true ? "Unflag" : "Flag", systemImage: detail?.flagged == true ? "flag.fill" : "flag")
                         .contentTransition(.symbolEffect(.replace))
                 }
                 Menu {
                     Button { Task { await act("unread", leave: true) } } label: { Label("Mark as unread", systemImage: "envelope.badge") }
-                    Button { Task { await act(detail?.folderSpecial == "junk" ? "notspam" : "spam", leave: true) } } label: {
+                    if conversation.count > 1 {
+                        Button(role: .destructive) { Task { await deleteThis() } } label: { Label("Delete only this message", systemImage: "trash") }
+                    }
+                    Button { Task { await act(detail?.folderSpecial == "junk" ? "notspam" : "spam", leave: true, all: true) } } label: {
                         detail?.folderSpecial == "junk" ? Label("Not junk", systemImage: "tray.and.arrow.up")
                                                         : Label("Move to Junk", systemImage: "xmark.bin")
                     }
                 } label: { Label("More", systemImage: "ellipsis.circle") }
                 Spacer()
                 Menu {
-                    Button { compose = .reply(id, all: false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
-                    Button { compose = .reply(id, all: true) } label: { Label("Reply all", systemImage: "arrowshape.turn.up.left.2") }
-                    Button { compose = .forward(id) } label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
+                    Button { model.compose = .reply(id, all: false) } label: { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                    Button { model.compose = .reply(id, all: true) } label: { Label("Reply all", systemImage: "arrowshape.turn.up.left.2") }
+                    Button { model.compose = .forward(id) } label: { Label("Forward", systemImage: "arrowshape.turn.up.right") }
                 } label: {
                     Label("Reply", systemImage: "arrowshape.turn.up.left")
                 } primaryAction: {
-                    compose = .reply(id, all: false)
+                    model.compose = .reply(id, all: false)
                 }
             }
         }
-        .sheet(item: $compose) { ComposeView(draft: $0) }
+        .confirmationDialog(unsubscribeQuestion, isPresented: $askUnsubscribe, titleVisibility: .visible) {
+            Button(detail?.unsubscribe?.how == "link" ? "Open the page" : "Unsubscribe", role: .destructive) { Task { await unsubscribe() } }
+        }
         .confirmationDialog("Enable the links in this message?", isPresented: $askLinks, titleVisibility: .visible) {
             Button("Enable links", role: .destructive) { withAnimation(.smooth) { linksOn = true } }
         } message: {
@@ -130,9 +188,6 @@ struct MessageView: View {
 
     @ViewBuilder private var header: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(detail?.subject ?? summary?.subject ?? "")
-                .font(.title3.bold())
-                .textSelection(.enabled)
             HStack(alignment: .top, spacing: 10) {
                 Avatar(name: detail?.sender ?? summary?.sender ?? "")
                 VStack(alignment: .leading, spacing: 2) {
@@ -155,6 +210,13 @@ struct MessageView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    if let u = detail?.unsubscribe {
+                        if let done = unsubscribed ?? u.done.map({ "Unsubscribed " + Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .omitted) }) {
+                            Text(done).font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Button("Unsubscribe") { askUnsubscribe = true }.font(.footnote).buttonStyle(.plain).foregroundStyle(Theme.gold)
+                        }
+                    }
                     if showDetails, let d = detail {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("To: " + d.to.map { "\($0.display) <\($0.email)>" }.joined(separator: ", "))
@@ -175,21 +237,73 @@ struct MessageView: View {
         do {
             let d = try await API.get("api/messages/\(id)", as: MessageDetail.self)
             withAnimation(.smooth) { detail = d }
-            if !d.seen { model.markRead(id) }
         } catch {
-            if Task.isCancelled {   // left before it loaded: it was still opened
-                if summary?.seen != true { model.markRead(id) }
-                return
-            }
+            if Task.isCancelled { return }
             self.error = error.localizedDescription
         }
     }
 
-    private func act(_ action: String, leave: Bool) async {
+    // ------------------------------------------------------------ the rest of the conversation
+    private var place: Int? { conversation.firstIndex { $0.id == id } }
+    private var older: [MessageSummary] { place.map { Array(conversation[..<$0]) } ?? [] }
+    private var newer: [MessageSummary] { place.map { Array(conversation[($0 + 1)...]) } ?? [] }
+
+    @ViewBuilder private func folded(_ list: [MessageSummary], collapsed: Bool) -> some View {
+        if !list.isEmpty {
+            VStack(spacing: 4) {
+                if collapsed {
+                    Button("\(list.count - 2) earlier messages") { withAnimation(.smooth) { allOlder = true } }
+                        .font(.footnote).padding(.vertical, 6)
+                }
+                ForEach(collapsed ? Array(list.suffix(2)) : list) { m in
+                    Button { show(m.id) } label: { ConversationRow(message: m) }.buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    private func deleteThis() async {
         working = true
         defer { working = false }
         do {
-            try await API.send("POST", "api/actions", ["action": action, "ids": [id]])
+            try await API.send("POST", "api/actions", ["action": "delete", "ids": [id]])
+            model.mailChanged()
+            if !removed(id) { dismiss() }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    // ------------------------------------------------------------ leaving a mailing list
+    private var unsubscribeQuestion: String {
+        let who = detail?.sender ?? "this list"
+        if detail?.unsubscribe?.how == "link" {
+            return "Unsubscribe from \(who)? This list only has a web page for it: \(detail?.unsubscribe?.url.flatMap { URL(string: $0)?.host } ?? "")"
+        }
+        return "Unsubscribe from \(who)? MailHub asks the list to take \(detail?.accountEmail ?? "you") off."
+    }
+
+    private func unsubscribe() async {
+        if let u = detail?.unsubscribe, u.how == "link" {
+            if let s = u.url, let url = URL(string: s) { _ = await UIApplication.shared.open(url) }
+            return
+        }
+        unsubscribed = "Unsubscribing…"
+        do {
+            try await API.send("POST", "api/messages/\(id)/unsubscribe")
+            unsubscribed = "Unsubscribed. The list can take a few days."
+        } catch {
+            unsubscribed = nil
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func act(_ action: String, leave: Bool, all: Bool = false) async {
+        working = true
+        defer { working = false }
+        do {
+            try await API.send("POST", "api/actions", ["action": action, "ids": all ? covers : [id]])
             model.mailChanged()
             if leave { dismiss() }
         } catch {

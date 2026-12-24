@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum CalMode: String, CaseIterable, Identifiable {
-    case day = "Day", week = "Week", month = "Month"
+    case day = "Day", week = "Week", month = "Month", trips = "Trips"
     var id: String { rawValue }
 }
 
@@ -57,7 +57,7 @@ final class CalendarStore: ObservableObject {
         .sorted { ($0.allDay ? 0 : 1, $0.start) < ($1.allDay ? 0 : 1, $1.start) }
     }
 
-    static func dayKey(_ d: Date) -> String {
+    nonisolated static func dayKey(_ d: Date) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
     }
@@ -84,7 +84,9 @@ struct CalendarRoot: View {
                 .padding(.horizontal)
                 .padding(.bottom, 8)
 
-                if !store.connected {
+                if mode == .trips {
+                    TripsView().transition(.opacity)
+                } else if !store.connected {
                     ContentUnavailableView {
                         Label("No calendar connected", systemImage: "calendar.badge.exclamationmark")
                     } description: {
@@ -99,6 +101,7 @@ struct CalendarRoot: View {
                         case .month: MonthView(store: store, selected: $selected, open: { shownEvent = $0 })
                         case .week: WeekView(store: store, selected: $selected, open: { shownEvent = $0 })
                         case .day: DayTimeline(store: store, day: selected, open: { shownEvent = $0 })
+                        case .trips: EmptyView()
                         }
                     }
                     .id("\(mode.rawValue)-\(periodKey)")
@@ -117,13 +120,16 @@ struct CalendarRoot: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
+                        if mode == .trips { withAnimation(.smooth) { mode = .day } }
                         direction = selected < cal.startOfDay(for: .now) ? .trailing : .leading
                         withAnimation(.smooth) { selected = cal.startOfDay(for: .now) }
                     } label: { Label("Today", systemImage: "calendar.badge.clock") }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { step(-1) } label: { Label("Previous", systemImage: "chevron.left") }
+                        .disabled(mode == .trips)
                     Button { step(1) } label: { Label("Next", systemImage: "chevron.right") }
+                        .disabled(mode == .trips)
                 }
                 ToolbarSpacer(.fixed, placement: .topBarTrailing)
                 ToolbarItem(placement: .topBarTrailing) {
@@ -135,6 +141,10 @@ struct CalendarRoot: View {
                 if store.loading && store.events.isEmpty { ProgressView().padding(.top, 80) }
             }
             .task(id: rangeKey) { await store.load(range.0, range.1) }
+            .onChange(of: model.calendarVersion) {
+                store.invalidate()
+                Task { await store.load(range.0, range.1, force: true) }
+            }
             .refreshable { store.invalidate(); await store.load(range.0, range.1, force: true) }
             .sheet(isPresented: $creating) {
                 EventEditor(store: store, day: selected) {
@@ -160,6 +170,7 @@ struct CalendarRoot: View {
             return w.start.formatted(.dateTime.month(.abbreviated).day()) + " – " +
                 cal.date(byAdding: .day, value: 6, to: w.start)!.formatted(.dateTime.month(.abbreviated).day())
         case .day: return selected.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+        case .trips: return "Trips"
         }
     }
 
@@ -167,7 +178,7 @@ struct CalendarRoot: View {
         switch mode {
         case .month: "\(cal.component(.year, from: selected))-\(cal.component(.month, from: selected))"
         case .week: "\(cal.dateInterval(of: .weekOfYear, for: selected)!.start.timeIntervalSince1970)"
-        case .day: CalendarStore.dayKey(selected)
+        case .day, .trips: CalendarStore.dayKey(selected)
         }
     }
 
@@ -180,7 +191,7 @@ struct CalendarRoot: View {
         case .week:
             let w = cal.dateInterval(of: .weekOfYear, for: selected)!
             return (w.start, w.end)
-        case .day:
+        case .day, .trips:
             let s = cal.startOfDay(for: selected)
             return (s, cal.date(byAdding: .day, value: 1, to: s)!)
         }
@@ -299,7 +310,9 @@ struct EventRow: View {
                 Text(event.allDay ? "All day" : event.startDateValue.formatted(date: .omitted, time: .shortened) + " – " +
                      event.endDateValue.formatted(date: .omitted, time: .shortened))
                     .font(.subheadline).foregroundStyle(.secondary)
-                if let l = event.location, !l.isEmpty {
+                if let f = event.flight {
+                    Label(f.line, systemImage: "airplane").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else if let l = event.location, !l.isEmpty {
                     Label(l, systemImage: "mappin").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -481,6 +494,7 @@ struct EventBlock: View {
                 Text(event.startDateValue.formatted(date: .omitted, time: .shortened))
                     .font(.caption2).foregroundStyle(.secondary)
             }
+            if let f = event.flight { Text(f.line).font(.caption2).foregroundStyle(.secondary).lineLimit(compact ? 4 : 1) }
         }
         .padding(.horizontal, 4).padding(.vertical, 2)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -512,6 +526,13 @@ struct EventDetail: View {
                     if event.recurring == true { Label("Repeats", systemImage: "repeat") }
                 }
                 .silkRows()
+                if let f = event.flight, let a = f.departs, let b = f.arrives {
+                    Section("Local times") {
+                        LabeledContent("Departs \(f.from)") { Text(localTime(a, f.terminal)).multilineTextAlignment(.trailing) }
+                        LabeledContent("Arrives \(f.to)") { Text(localTime(b, f.arrivalTerminal)).multilineTextAlignment(.trailing) }
+                    }
+                    .silkRows()
+                }
                 if let n = event.notes, !n.isEmpty {
                     Section("Notes") { Text(n).textSelection(.enabled) }
                     .silkRows()
@@ -544,6 +565,10 @@ struct EventDetail: View {
         return event.startDateValue.formatted(date: .abbreviated, time: .shortened) + " – " +
             (same ? event.endDateValue.formatted(date: .omitted, time: .shortened)
                   : event.endDateValue.formatted(date: .abbreviated, time: .shortened))
+    }
+
+    private func localTime(_ w: WallTime, _ terminal: String?) -> String {
+        "\(w.weekday), \(w.clock)" + (terminal.map { "\nTerminal \($0)" } ?? "")
     }
 
     private func delete() async {

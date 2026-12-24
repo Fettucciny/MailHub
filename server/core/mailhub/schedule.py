@@ -25,6 +25,7 @@ from .limits import send_error
 log = logging.getLogger("mailhub.schedule")
 
 CHECK_EVERY_S = 20
+UNDO_MAX_S = 30      # undo send: how long a mail may wait
 SEND_HOUR = 8
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scheduled (
@@ -50,6 +51,15 @@ class Scheduler:
         self.db = app.db
         with self.db.lock:
             self.db.conn.executescript(SCHEMA)
+            if "undo" not in {r[1] for r in self.db.conn.execute("PRAGMA table_info(scheduled)")}:
+                self.db.conn.execute("ALTER TABLE scheduled ADD COLUMN undo INTEGER NOT NULL DEFAULT 0")
+        self._wake = threading.Event()
+        # the server stopped in the middle of a send: nobody knows if it went out, so say so and send nothing
+        for r in self.db.q("SELECT id, user_id, undo FROM scheduled WHERE status='sending'"):
+            why = "MailHub restarted while sending this. Check Sent before you send it again."
+            self.db.x("UPDATE scheduled SET status=?, error=? WHERE id=?", ("cancelled" if r["undo"] else "failed", why, r["id"]))
+            if r["undo"]:
+                self.app.drafts.back(r["user_id"], r["id"], why)
         threading.Thread(target=self._loop, name="send-later", daemon=True).start()
 
     # ------------------------------------------------------------------ suggestion
@@ -81,18 +91,32 @@ class Scheduler:
                 "who": (who["name"] or who["email"]) if who else None, "seen": found[1] if found else None}
 
     # ------------------------------------------------------------------ queue
-    def add(self, user_id: int, account_id: int, msg: EmailMessage, reply_to_id: int | None, send_at: float) -> int:
+    def add(self, user_id: int, account_id: int, msg: EmailMessage, reply_to_id: int | None, send_at: float,
+            undo: bool = False) -> int:
         rcpt = ", ".join(x for x in (msg.get("To"), msg.get("Cc")) if x)
-        sid = self.db.x("INSERT INTO scheduled(user_id, account_id, send_at, raw, reply_to_id, subject, rcpt, created) "
-                        "VALUES(?,?,?,?,?,?,?,?)", (user_id, account_id, send_at, msg.as_bytes(), reply_to_id,
-                                                    str(msg.get("Subject") or ""), rcpt, time.time()))
+        sid = self.db.x("INSERT INTO scheduled(user_id, account_id, send_at, raw, reply_to_id, subject, rcpt, created, undo) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)", (user_id, account_id, send_at, msg.as_bytes(), reply_to_id,
+                                                    str(msg.get("Subject") or ""), rcpt, time.time(), int(undo)))
+        if undo:
+            return sid   # goes out when its draft is attached to it: start()
         log.info("send later: %s for user %s at %s", sid, user_id, time.strftime("%Y-%m-%d %H:%M", time.localtime(send_at)))
         return sid
+
+    def start(self) -> None:
+        """A mail with an undo time was added: look at its time now, not at the next round."""
+        self._wake.set()
+
+    def undo(self, user_id: int, sid: int) -> int | None:
+        """Undo send: the id of the draft it became again, or None if it is too late."""
+        if not self.db.x("UPDATE scheduled SET status='cancelled', raw=x'' WHERE id=? AND user_id=? AND undo=1 AND "
+                         "status='waiting'", (sid, user_id)):
+            return None
+        return self.app.drafts.back(user_id, sid)
 
     def list(self, user_id: int) -> list[dict]:
         return [dict(r) for r in self.db.q(
             "SELECT id, account_id, send_at, subject, rcpt, status, error, created, sent FROM scheduled WHERE user_id=? "
-            "AND (status IN ('waiting','sending','failed') OR sent > ?) ORDER BY send_at", (user_id, time.time() - 86400))]
+            "AND undo=0 AND (status IN ('waiting','sending','failed') OR sent > ?) ORDER BY send_at", (user_id, time.time() - 86400))]
 
     def cancel(self, user_id: int, sid: int) -> bool:
         return self.db.x("UPDATE scheduled SET status='cancelled' WHERE id=? AND user_id=? AND status IN ('waiting','failed')",
@@ -110,32 +134,40 @@ class Scheduler:
                 self.send_due()
             except Exception:  # noqa: BLE001
                 log.exception("send later failed")
-            time.sleep(CHECK_EVERY_S)
+            nxt = self.db.one("SELECT MIN(send_at) t FROM scheduled WHERE status='waiting' AND send_at>?", (time.time(),))["t"]
+            self._wake.wait(max(0.05, min(CHECK_EVERY_S, (nxt - time.time()) if nxt else CHECK_EVERY_S)))
+            self._wake.clear()
 
-    def send_due(self) -> int:
-        sent = 0
+    def send_due(self) -> None:
         for r in self.db.q("SELECT * FROM scheduled WHERE status='waiting' AND send_at<=? ORDER BY send_at", (time.time(),)):
-            w = self.app.workers.get(r["account_id"])
-            if w is None:
+            if self.app.workers.get(r["account_id"]) is None:
                 continue  # account not running: try again next round
             if self.db.x("UPDATE scheduled SET status='sending' WHERE id=? AND status='waiting'", (r["id"],)) == 0:
                 continue
-            msg = email.message_from_bytes(r["raw"], _class=EmailMessage, policy=default_policy)
-            del msg["Date"]
-            msg["Date"] = email.utils.formatdate(localtime=True)
-            try:
-                w.call(w.send, msg, r["reply_to_id"]).result(timeout=300)
-            except Exception as e:  # noqa: BLE001
-                acct = self.db.one("SELECT * FROM accounts WHERE id=?", (r["account_id"],))
-                why = (send_error(e, acct) if acct else str(e))[:300]
-                # not retried by itself: a send that timed out may have gone out (the user can send it again)
-                self.db.x("UPDATE scheduled SET status='failed', error=? WHERE id=?", (why, r["id"]))
-                log.warning("send later %s failed: %s", r["id"], e)
-                self.app.hub.publish(r["user_id"], {"type": "scheduled", "id": r["id"], "status": "failed",
-                                                    "subject": r["subject"], "error": why[:200]})
-                continue
-            self.db.x("UPDATE scheduled SET status='sent', sent=?, raw=x'' WHERE id=?", (time.time(), r["id"]))
-            log.info("send later %s sent", r["id"])
-            self.app.hub.publish(r["user_id"], {"type": "scheduled", "id": r["id"], "status": "sent", "subject": r["subject"]})
-            sent += 1
-        return sent
+            # each on its own thread: a slow account must not hold back another's mail
+            threading.Thread(target=self._send, args=(r,), name=f"send-{r['id']}", daemon=True).start()
+
+    def _send(self, r) -> None:
+        msg = email.message_from_bytes(r["raw"], _class=EmailMessage, policy=default_policy)
+        del msg["Date"]
+        msg["Date"] = email.utils.formatdate(localtime=True)
+        kind = "sent" if r["undo"] else "scheduled"
+        try:
+            w = self.app.workers.get(r["account_id"])
+            if w is None:
+                raise RuntimeError("the mail account isn't connected right now")
+            w.call(w.send, msg, r["reply_to_id"]).result(timeout=300)
+        except Exception as e:  # noqa: BLE001
+            acct = self.db.one("SELECT * FROM accounts WHERE id=?", (r["account_id"],))
+            why = ((send_error(e, acct) if acct else str(e)) or type(e).__name__)[:300]
+            # not retried by itself: a send that timed out may have gone out (the user can send it again)
+            self.db.x("UPDATE scheduled SET status=?, error=? WHERE id=?", ("cancelled" if r["undo"] else "failed", why, r["id"]))
+            log.warning("send %s failed: %s", r["id"], e)
+            draft = self.app.drafts.back(r["user_id"], r["id"], why) if r["undo"] else None
+            self.app.hub.publish(r["user_id"], {"type": kind, "id": r["id"], "status": "failed", "draft": draft,
+                                                "subject": r["subject"], "error": why[:200]})
+            return
+        self.db.x("UPDATE scheduled SET status='sent', sent=?, raw=x'' WHERE id=?", (time.time(), r["id"]))
+        self.app.drafts.gone(r["id"])
+        log.info("mail %s sent from account %s", r["id"], r["account_id"])
+        self.app.hub.publish(r["user_id"], {"type": kind, "id": r["id"], "status": "sent", "subject": r["subject"]})

@@ -112,6 +112,27 @@ The bar on the left (at the bottom on a phone) switches between **Mail**, **Cale
 The Illinois directory and availability come from classic Outlook on your PC, through DeskWidget: they work while
 DeskWidget runs there (it keeps a hidden Outlook running); otherwise MailHub says the PC is offline.
 
+## Conversations, drafts, invitations, trips
+
+- **Conversations**: the list shows a mail and its replies (yours too) as one row with a count. The newest is open,
+  the others are folded around it. Archive and Delete on the row cover the whole conversation; **⋯ → Delete only this
+  message** takes one. Off in Settings → Profile (on the iPhone: Settings), per device.
+- **Drafts** save themselves to the server while you write, attachments included, and show up under *Drafts* on every
+  device. Closing the window keeps the draft; **Discard** deletes it.
+- **Undo send**: a mail goes out 10 seconds after Send. **Undo** reopens it as it was. If a mail can't be sent, it comes
+  back as a draft and MailHub says why.
+- **Invitations**: **Accept**, **Maybe** and **Decline** answer the organizer, and MailHub shows what else you have then.
+  A declined meeting leaves the calendar. Illinois mail goes through Thunderbird, so the answer is a normal mail with
+  the reply attached; the organizer's calendar may not record it by itself.
+- **Changed plans**: when a later mail moves or cancels a meeting or a flight, the event follows and you're told, with
+  **Undo**.
+- **Trips** (Calendar → Trips): flights, trains, hotels and bookings as one itinerary, each time on the local clock, with
+  terminals, seats, layovers and confirmation codes.
+- **Unsubscribe** under the sender of a mailing list. MailHub asks the list itself where the mail allows it, otherwise
+  it opens the list's page. Mail that looks like phishing gets no such button.
+- **Search filters** (the button in the search box): sender, dates, account, attachment. You can also type `from:`,
+  `after:2026-12-01`, `before:`, `has:attachment`.
+
 ## Phishing and scam protection
 
 MailHub checks every message for signs of phishing: a sender you've never dealt with, a forged or

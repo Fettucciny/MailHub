@@ -64,10 +64,30 @@ struct MessageSummary: Codable, Identifiable, Hashable {
     let snippet: String
     let spamNote: String?
     let suspicious: Bool?
+    /// In a list grouped into conversations: the whole conversation this row stands for.
+    let thread: Conversation?
+    let folderSpecial: String?
 
     var sender: String { fromName.isEmpty ? from : fromName }
+    /// Everyone in the conversation, or just the sender.
+    var people: String {
+        guard let t = thread, t.count > 1 else { return sender }
+        let short = t.people.map { p in t.people.count > 1 && !p.contains(",") ? String(p.split(separator: " ").first ?? "") : p }
+        return short.joined(separator: ", ")
+    }
+    /// The mails an action on this row covers.
+    var covers: [Int] { thread?.ids ?? [id] }
     var when: Date { Date(timeIntervalSince1970: date ?? 0) }
 }
+
+struct Conversation: Codable, Hashable {
+    let count: Int
+    let ids: [Int]
+    let unread: Int
+    let people: [String]
+}
+
+struct ConversationPage: Codable { let messages: [MessageSummary] }
 
 struct MessagePage: Codable {
     let messages: [MessageSummary]
@@ -98,6 +118,9 @@ struct MessageDetail: Codable {
     let attachments: [Attachment]?
     let suspicious: Bool?
     let riskReasons: [String]?
+    let hasInvite: Bool?
+    let unsubscribe: Unsubscribe?
+    var eventChanges: [EventChange]?
 
     var sender: String { fromName.isEmpty ? from : fromName }
 }
@@ -134,6 +157,7 @@ struct CalendarEvent: Codable, Identifiable, Hashable {
     let recurring: Bool?
     let href: String?
     let calendar: String?
+    let flight: FlightTimes?
 
     var id: String { "\(uid)|\(start)" }
     var startDateValue: Date { Date(timeIntervalSince1970: start) }

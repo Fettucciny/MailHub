@@ -197,7 +197,7 @@ check("lab meeting added", wait(lambda: titled("Rivera"), 300, 5), events())
 check("lab meeting at the time they can meet, 3-4:30", lab() == [("15:00", "16:30")], titled("Rivera"))
 def flight(code):
     """[(hours from midnight UTC of the travel day to departure, hours in the air)] and the route in the title"""
-    day0 = (int(time.time() - time.timezone) // 86400 + 5) * 86400
+    day0 = (int(time.time()) // 86400 + 5) * 86400   # the seed runs in the container, on UTC days
     return [(round((e["start"] - day0) / 3600, 2), round((e["end"] - e["start"]) / 3600, 2), e["title"].split()[-1])
             for e in titled(code)]
 

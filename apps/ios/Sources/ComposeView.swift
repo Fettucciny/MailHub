@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// A file or photo added to the message being written.
-private struct OutgoingFile: Identifiable {
+struct OutgoingFile: Identifiable {
     let id = UUID()
     let name: String
     let type: String
@@ -17,12 +17,14 @@ struct ComposeView: View {
         case new(accountId: Int?)
         case reply(Int, all: Bool)
         case forward(Int)
+        case saved(Int)   // a draft on the server
 
         var id: String {
             switch self {
             case .new(let a): "new-\(a ?? 0)"
             case .reply(let m, let all): "reply-\(m)-\(all)"
             case .forward(let m): "fwd-\(m)"
+            case .saved(let d): "draft-\(d)"
             }
         }
     }
@@ -34,6 +36,7 @@ struct ComposeView: View {
     @State private var accountId: Int?
     @State private var to = ""
     @State private var cc = ""
+    @State private var bcc = ""
     @State private var showCc = false
     @State private var subject = ""
     @State private var text = ""
@@ -52,8 +55,18 @@ struct ComposeView: View {
     /// The server takes about 40 MB in one message.
     private static let maxBytes = 40_000_000
     @FocusState private var focus: Field?
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var keeper = DraftKeeper()
+    /// new, reply, replyall or forward, and the mail it answers or forwards.
+    @State private var mode = "new"
+    @State private var sourceId: Int?
+    /// The draft as it was opened: its HTML (formatting, an edited signature) is kept until the text is edited here.
+    @State private var original: DraftDetail?
+    @State private var ready = false
+    @State private var lastSaved = ""
+    @State private var askClose = false
 
-    private enum Field: Hashable { case to, cc, subject, body }
+    private enum Field: Hashable { case to, cc, bcc, subject, body }
 
     var body: some View {
         NavigationStack {
@@ -68,8 +81,9 @@ struct ComposeView: View {
                         }
                     }
                     address("To", $to, .to)
-                    if showCc || !cc.isEmpty {
+                    if showCc || !cc.isEmpty || !bcc.isEmpty {
                         address("Cc", $cc, .cc).transition(.move(edge: .top).combined(with: .opacity))
+                        address("Bcc", $bcc, .bcc).transition(.move(edge: .top).combined(with: .opacity))
                     }
                     ForEach(suggestions, id: \.email) { s in
                         Button { pick(s) } label: {
@@ -87,6 +101,11 @@ struct ComposeView: View {
                     TextField("Message", text: $text, axis: .vertical)
                         .lineLimit(8...)
                         .focused($focus, equals: .body)
+                    if let o = original, o.formatted {
+                        Text(untouched(o) ? "Written on the PC with formatting. Editing the text here makes it plain."
+                                            : "This text is plain now: the formatting from the PC is gone.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     if let sig = signature {
                         Toggle(isOn: $withSignature.animation(.smooth)) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -120,17 +139,30 @@ struct ComposeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(role: .cancel) { dismiss() } label: { Label("Cancel", systemImage: "xmark") }
+                    Button(role: .cancel) {
+                        if ready && fingerprint != lastSaved || keeper.id != nil { askClose = true } else { dismiss() }
+                    } label: { Label("Close", systemImage: "xmark") }
+                    .confirmationDialog("Keep this message?", isPresented: $askClose, titleVisibility: .visible) {
+                        Button("Save draft") { Task { await keep() } }
+                        Button("Delete draft", role: .destructive) { Task { await discard() } }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button { Task { await send() } } label: {
                         if sending { ProgressView() } else { Label("Send", systemImage: "paperplane.fill") }
                     }
                     .buttonStyle(.glassProminent)
-                    .disabled(sending || loadingFiles || tooBig != nil || to.trimmingCharacters(in: .whitespaces).isEmpty && cc.isEmpty || accountId == nil)
+                    .disabled(!ready || sending || loadingFiles || tooBig != nil || to.trimmingCharacters(in: .whitespaces).isEmpty && cc.isEmpty && bcc.isEmpty || accountId == nil)
                 }
             }
             .task { await prepare() }
+            // saved a moment after each change, and at once when the app goes to the background
+            .task(id: fingerprint) {
+                guard ready, fingerprint != lastSaved else { return }
+                try? await Task.sleep(for: .seconds(1.5))
+                if !Task.isCancelled { await saveDraft() }
+            }
+            .onChange(of: phase) { _, p in if p == .background { Task { await saveDraft() } } }
             .photosPicker(isPresented: $pickPhotos, selection: $photos, matching: .any(of: [.images, .videos]),
                           preferredItemEncoding: .compatible)
             .onChange(of: photos) { _, items in
@@ -145,7 +177,7 @@ struct ComposeView: View {
                 }
             }
         }
-        .interactiveDismissDisabled(!text.isEmpty || !files.isEmpty)
+        .interactiveDismissDisabled(ready && fingerprint != lastSaved || keeper.id != nil || sending)
     }
 
     private var attachments: some View {
@@ -258,13 +290,62 @@ struct ComposeView: View {
         return s
     }
 
-    private var isForward: Bool { if case .forward = draft { true } else { false } }
+    private var isForward: Bool { mode == "forward" }
     private var title: String {
-        switch draft {
-        case .new: "New message"
-        case .reply(_, let all): all ? "Reply all" : "Reply"
-        case .forward: "Forward"
+        switch mode {
+        case "reply": "Reply"
+        case "replyall": "Reply all"
+        case "forward": "Forward"
+        default: "New message"
         }
+    }
+
+    // ------------------------------------------------------------ the draft
+    private func untouched(_ d: DraftDetail) -> Bool {
+        d.text == text && d.signed == withSignature && (d.accountId == nil || d.accountId == accountId)
+    }
+
+    /// The typed text (and signature) as HTML, without the quoted mail.
+    private var html: String {
+        if let o = original, untouched(o) { return o.html }
+        return "<div>\(Signature.html(text))</div>"
+            + (withSignature ? signature.map { "<br><div class=\"mh-signature\">\($0)</div>" } ?? "" : "")
+    }
+
+    private var content: [String: Any] {
+        var c: [String: Any] = ["to": to, "cc": cc, "bcc": bcc, "subject": subject, "html": html, "quote": quoteHtml,
+                                "mode": mode, "include_attachments": !forwarded.isEmpty]
+        if let accountId { c["account_id"] = accountId }
+        if let sourceId { c["source_id"] = sourceId }
+        return c
+    }
+
+    private var fingerprint: String {
+        ([to, cc, bcc, subject, text, "\(accountId ?? 0)", "\(withSignature)", "\(forwarded.count)"] + files.map(\.id.uuidString))
+            .joined(separator: "\u{1}")
+    }
+
+    @discardableResult
+    private func saveDraft() async -> Bool {
+        let now = fingerprint
+        guard ready, now != lastSaved else { return true }
+        let ok = await keeper.save(content, files: files)
+        if ok { lastSaved = now }
+        return ok
+    }
+
+    private func keep() async {
+        if await saveDraft() {
+            dismiss()
+        } else {
+            withAnimation(.smooth) { error = "Couldn't save this draft. Check the connection and try again." }
+        }
+    }
+
+    private func discard() async {
+        await keeper.close()
+        if let id = keeper.id { try? await API.send("DELETE", "api/drafts/\(id)") }
+        dismiss()
     }
 
     @ViewBuilder private func address(_ label: String, _ value: Binding<String>, _ field: Field) -> some View {
@@ -292,7 +373,7 @@ struct ComposeView: View {
     }
 
     private func pick(_ s: ContactHit) {
-        let target: Binding<String> = focus == .cc ? $cc : $to
+        let target: Binding<String> = focus == .cc ? $cc : focus == .bcc ? $bcc : $to
         var parts = target.wrappedValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         if !parts.isEmpty { parts.removeLast() }
         parts.append(s.name.map { "\($0) <\(s.email)>" } ?? s.email)
@@ -301,17 +382,33 @@ struct ComposeView: View {
     }
 
     private func prepare() async {
+        guard !ready else { return }
         accounts = (try? await API.get("api/accounts", as: [Account].self)) ?? []
         let source: Int
         switch draft {
         case .new(let a):
             accountId = a ?? accounts.first?.id
             focus = .to
+            start()
             return
-        case .reply(let id, _), .forward(let id):
+        case .saved(let id):
+            await open(id)
+            return
+        case .reply(let id, let all):
             source = id
+            mode = all ? "replyall" : "reply"
+        case .forward(let id):
+            source = id
+            mode = "forward"
         }
-        guard let q = try? await API.get("api/messages/\(source)/quote", as: Quote.self) else { return }
+        sourceId = source
+        let q: Quote
+        do {
+            q = try await API.get("api/messages/\(source)/quote", as: Quote.self)
+        } catch {
+            self.error = "Couldn't load the original message: " + error.localizedDescription
+            return
+        }
         accountId = q.accountId
         switch draft {
         case .forward:
@@ -325,8 +422,50 @@ struct ComposeView: View {
             if all { cc = q.replyAllCc.map(Self.format).joined(separator: ", ") }
             quoteHtml = q.replyHtml
             focus = .body
-        case .new:
+        case .new, .saved:
             break
+        }
+        start()
+    }
+
+    /// From here on, changes are saved as a draft.
+    private func start() {
+        lastSaved = fingerprint
+        ready = true
+    }
+
+    private func open(_ id: Int) async {
+        do {
+            let d = try await API.get("api/drafts/\(id)", as: DraftDetail.self)
+            var loaded: [OutgoingFile] = []
+            var ids: [UUID: Int] = [:]
+            for f in d.files {
+                let data = try await API.request("GET", "api/drafts/\(id)/files/\(f.id)", timeout: 300)
+                let file = OutgoingFile(name: f.name, type: f.type ?? "application/octet-stream", data: data)
+                loaded.append(file)
+                ids[file.id] = f.id
+            }
+            mode = d.mode
+            sourceId = d.sourceId
+            accountId = d.accountId ?? accounts.first?.id
+            to = d.to
+            cc = d.cc
+            bcc = d.bcc
+            subject = d.subject
+            text = d.text
+            withSignature = d.signed
+            quoteHtml = d.quote
+            original = d
+            files = loaded
+            error = d.error.map { "Not sent: " + $0 }
+            if d.mode == "forward", d.includeAttachments, let s = d.sourceId {
+                forwarded = (try? await API.get("api/messages/\(s)/quote", as: Quote.self))?.attachments ?? []
+            }
+            keeper.opened(d, files: ids)
+            focus = d.to.isEmpty ? .to : .body
+            start()
+        } catch {
+            self.error = "Couldn't open this draft: " + error.localizedDescription
         }
     }
 
@@ -340,27 +479,30 @@ struct ComposeView: View {
         sending = true
         error = nil
         defer { sending = false }
-        let typed = text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\n", with: "<br>")
-        var body: [String: Any] = ["account_id": accountId, "to": to, "cc": cc, "subject": subject,
-                                   "html": "<div>\(typed)</div>"
-                                       + (withSignature ? signature.map { "<br><div class=\"mh-signature\">\($0)</div>" } ?? "" : "")
-                                       + (quoteHtml.isEmpty ? "" : "<br>" + quoteHtml)]
+        await keeper.close()   // a save still under way would bring the draft back after the send
+        var kept = content
+        if let id = keeper.id { kept["id"] = id }
+        var body: [String: Any] = ["account_id": accountId, "to": to, "cc": cc, "bcc": bcc, "subject": subject,
+                                   "html": html + (quoteHtml.isEmpty ? "" : "<br>" + quoteHtml),
+                                   "undo_s": 10, "draft": kept]
         if !files.isEmpty {
             body["attachments"] = files.map { ["name": $0.name, "type": $0.type, "data": $0.data.base64EncodedString()] }
         }
-        switch draft {
-        case .reply(let id, _): body["reply_to_id"] = id
-        case .forward(let id):
-            body["forward_of"] = id
-            body["include_attachments"] = !forwarded.isEmpty
-        case .new: break
+        if let sourceId {
+            if mode == "forward" {
+                body["forward_of"] = sourceId
+                body["include_attachments"] = !forwarded.isEmpty
+            } else {
+                body["reply_to_id"] = sourceId
+            }
         }
         do {
-            _ = try await API.request("POST", "api/send", body: body, timeout: files.isEmpty ? 30 : 300)
-            model.mailChanged()
+            let data = try await API.request("POST", "api/send", body: body, timeout: files.isEmpty ? 30 : 300)
             dismiss()
+            model.mailChanged()
+            if let r = try? API.decoder.decode(SendResult.self, from: data) { model.sent(r) }
         } catch {
+            keeper.reopen()
             withAnimation(.smooth) { self.error = error.localizedDescription }
         }
     }

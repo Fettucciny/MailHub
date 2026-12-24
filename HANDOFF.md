@@ -177,6 +177,12 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
   on the 3-min Junk poll); reports to DeskWidget's Computation window. All passed 2026-12-15.
 - GreenMail drops a connection that idles ~60 s; a folder sync that hits the dead connection is now retried right
   after the reconnect (`sync_folder`), before it waited a whole round and the test's Junk never synced.
+- `python tools/more_test.py` (after `api_test.py`): 43 checks of the 2026-12-23 features: conversations (`threads.py`),
+  drafts and Undo send (`drafts.py`, `schedule.py`), invitations (`invites.py`), Unsubscribe (`unsubscribe.py`), search
+  filters, events a later mail changes (`events.py` `_changed` / `revert`) and trips (`trips.py`). It connects a
+  calendar, so give `features_test.py` and `cal_test.py` each a fresh `test_reset.sh` + `api_test.py` of their own.
+- Conversations group by Message-ID headers only, never by subject. An Illinois (Thunderbird) message has its
+  References only once its body is cached, so older mail there stays ungrouped.
 - `python tools/features_test.py` (after `api_test.py`): the 2026-12-15 features (address suggestions, Send
   later incl. the recipient's zone and cancel, the Calendar view against a throwaway Radicale incl. a weekly
   event with EXDATE and a moved occurrence). ~3 min; reports to DeskWidget's Computation window.  Leaves

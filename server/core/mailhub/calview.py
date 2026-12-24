@@ -19,6 +19,7 @@ from dateutil import rrule
 
 from .caldav import CalDAV, CalDAVError
 from .events import LOCAL_TZ, _esc, _fold
+from .trips import flight_times
 
 CALS_TTL_S = 600
 MAX_RANGE_S = 62 * 86400
@@ -183,6 +184,14 @@ class CalendarView:
 
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(one, cals))
+        # flights the calendar agent added: their times on the clocks of the two airports
+        flights = {r["href"]: flight_times(r) for r in self.app.db.q(
+            "SELECT * FROM cal_events WHERE user_id=? AND kind='flight' AND status='added'", (user_id,))}
+        for _, items, _ in results:
+            for e in items:
+                f = flights.get(e["href"])
+                if f:
+                    e["flight"] = f
         return {"calendars": [{"url": c["url"], "name": c["name"], "color": c["color"][:7] if c["color"] else "",
                                "default": c["default"], "error": err} for c, _, err in results],
                 "events": sorted((e for _, items, _ in results for e in items), key=lambda e: e["start"])}

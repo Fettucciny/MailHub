@@ -79,6 +79,13 @@ final class AppModel: ObservableObject {
     @Published var openMessage: Int?
     /// Bumped when mail changed (push, live event); lists reload.
     @Published var mailVersion = 0
+    /// Bumped when the calendar changed (an event found, changed or answered); the calendar and trips reload.
+    @Published var calendarVersion = 0
+    /// Bumped when a draft was saved, sent or deleted, on any device.
+    @Published var draftsVersion = 0
+    /// The message being written, over any tab.
+    @Published var compose: ComposeView.Draft?
+    @Published var notice: AppNotice?
     @Published var screeningOpen = 0
     /// The Mail tab's mailbox and open mail: here rather than in the view, so they survive the Duo's fold/unfold.
     @Published var mailbox = Mailbox.allInboxes
@@ -117,6 +124,8 @@ final class AppModel: ObservableObject {
         UNUserNotificationCenter.current().setBadgeCount(0)
         mailbox = .allInboxes
         mailPath = NavigationPath()
+        compose = nil
+        notice = nil
         withAnimation(.smooth) { signedIn = false }
     }
 
@@ -134,6 +143,9 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             switch ev["type"] as? String {
             case "new", "folder", "folders", "spam": self.mailChanged()
+            case "drafts": self.draftsVersion &+= 1
+            case "sent": self.sendEnded(ev)
+            case "calendar": self.calendarChanged(ev)
             default: break
             }
             if ["spam", "calendar"].contains(ev["type"] as? String ?? "") {
@@ -144,13 +156,65 @@ final class AppModel: ObservableObject {
 
     func mailChanged() { mailVersion &+= 1 }
 
+    // ------------------------------------------------------------ notices with a button
+    func show(_ n: AppNotice, seconds: Double) {
+        withAnimation(.spring(duration: 0.35)) { notice = n }
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            if notice?.id == n.id { withAnimation(.smooth) { notice = nil } }
+        }
+    }
+
+    /// The seconds after Send in which it can still be taken back.
+    func sent(_ r: SendResult) {
+        guard let sid = r.undo else { return show(AppNotice(text: "Sent"), seconds: 3) }
+        show(AppNotice(text: "Sending…", button: "Undo", run: { [weak self] in
+            Task { @MainActor in
+                do {
+                    let u = try await API.post("api/send/\(sid)/undo", [:], as: UndoSendResult.self)
+                    if let d = u.draft { self?.compose = .saved(d) }
+                } catch {
+                    self?.show(AppNotice(text: error.localizedDescription), seconds: 6)
+                }
+            }
+        }), seconds: r.wait ?? 10)
+    }
+
+    private func sendEnded(_ ev: [String: Any]) {
+        guard ev["status"] as? String == "failed" else { return mailChanged() }
+        let subject = ev["subject"] as? String ?? ""
+        var n = AppNotice(text: "Not sent: \(subject.isEmpty ? "(no subject)" : subject). \(ev["error"] as? String ?? "")")
+        if let d = (ev["draft"] as? NSNumber)?.intValue {
+            n.button = "Open"
+            n.run = { [weak self] in self?.compose = .saved(d) }
+        }
+        show(n, seconds: 15)
+    }
+
+    private func calendarChanged(_ ev: [String: Any]) {
+        calendarVersion &+= 1
+        let action = ev["action"] as? String ?? ""
+        guard !["declined", "reverted"].contains(action), let change = ev["change"] as? String, !change.isEmpty,
+              let id = (ev["id"] as? NSNumber)?.intValue else { return }
+        show(AppNotice(text: "\(action == "cancelled" ? "Cancelled" : "Changed"): \(ev["title"] as? String ?? ""). \(change)",
+                       button: "Undo", run: { [weak self] in
+            Task { @MainActor in
+                do {
+                    try await API.send("POST", "api/calendar/events/\(id)/revert")
+                } catch {
+                    self?.show(AppNotice(text: error.localizedDescription), seconds: 6)
+                }
+            }
+        }), seconds: 15)
+    }
+
     /// Marks an opened message read. A task of its own: leaving the message ends the view's task, and the request with it.
-    func markRead(_ id: Int) {
+    func markRead(_ ids: [Int]) {
         Task {
             for wait in [0, 2, 10] {
                 try? await Task.sleep(for: .seconds(wait))
                 do {
-                    try await API.send("POST", "api/actions", ["action": "read", "ids": [id]])
+                    try await API.send("POST", "api/actions", ["action": "read", "ids": ids])
                     break
                 } catch { continue }
             }
@@ -226,6 +290,14 @@ struct MainTabs: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .overlay(alignment: .bottom) {
+            if let n = model.notice {
+                NoticeBar(notice: n) { withAnimation(.smooth) { model.notice = nil } }
+                    .id(n.id)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .sheet(item: $model.compose) { ComposeView(draft: $0) }
         .unfoldEffect(trigger: unfolds, enabled: !reduceMotion)
         .background {
             GeometryReader { geo in

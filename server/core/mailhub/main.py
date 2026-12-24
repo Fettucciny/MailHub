@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import datetime as dt
 import json
 import logging
 import os
@@ -20,13 +21,13 @@ from email.utils import formataddr, formatdate, make_msgid
 import imapclient
 from aiohttp import WSMsgType, web
 
-from . import mime, msoauth
+from . import drafts, invites, mime, msoauth, threads, trips, unsubscribe
 from .db import DB
 from .imap_sync import AccountWorker
 from .limits import attach_limit, send_error, too_big
 from .providers import PRESETS, SPECIAL_ORDER
 from .security import tls_context, Throttle, Vault, check_password, hash_password, is_lan, new_token, token_hash
-from .schedule import Scheduler
+from .schedule import UNDO_MAX_S, Scheduler
 from .spam import SpamFilter
 from .risk import SUSPICIOUS
 from .caldav import ICLOUD, CalDAV, CalDAVError
@@ -37,7 +38,8 @@ from . import app_updates
 from .push import Pusher
 from .screening import Screening
 from .urgency import Urgency
-from .events import CalendarAgent, Suspicious, Unavailable
+from .drafts import Drafts
+from .events import LOCAL_TZ, CalendarAgent, Suspicious, Unavailable, change_text
 from .tb_sync import Bridge, BridgeDown, BridgeError, ThunderbirdWorker
 
 log = logging.getLogger("mailhub")
@@ -77,12 +79,15 @@ class MailHub:
         os.makedirs(os.path.join(DATA, "cache"), exist_ok=True)
         self.db = DB(os.path.join(DATA, "mailhub.db"))
         self.vault = Vault(os.path.join(DATA, "master.key"))
+        with self.db.lock:
+            self.db.conn.executescript(unsubscribe.SCHEMA + invites.SCHEMA)
         self.hub = Hub()
         self.tokens = msoauth.TokenCache()
         self.throttle = Throttle()
         self.workers: dict[int, AccountWorker] = {}
         self.spam = SpamFilter(self, EMBED_URL)
         self.calendar = CalendarAgent(self, EMBED_URL)
+        self.drafts = Drafts(self)
         self.scheduler = Scheduler(self)
         self.calview = CalendarView(self)
         self.contacts = Contacts(self.db)
@@ -112,6 +117,12 @@ class MailHub:
 
         return self.tokens.access_token(acct["id"], client_id, tenant, get_refresh, save_refresh)
 
+    def _thread_backfill(self) -> None:
+        t = time.time()
+        n = threads.backfill(self.db)
+        if n:
+            log.info("conversations worked out for %d messages in %.0f s", n, time.time() - t)
+
     def start_worker(self, account_id: int) -> None:
         old = self.workers.pop(account_id, None)
         if old:
@@ -122,6 +133,7 @@ class MailHub:
         w.start()
 
     def start_all(self) -> None:
+        threading.Thread(target=self._thread_backfill, name="threads", daemon=True).start()
         for a in self.db.q("SELECT id FROM accounts"):
             self.start_worker(a["id"])
 
@@ -745,6 +757,21 @@ async def messages(request):
             where.append("f.special='junk'")
         else:
             return jerr(400, "unknown view")
+    if q.get("threads") == "1":   # conversations: one row for each, standing for its newest mail in this view
+        before = (float(q["before_date"]), int(q.get("before_id", 0))) if q.get("before_date") else None
+        if folder.isdigit():
+            groups = threads.page(hub.db, u["id"], "m.folder_id=?", args, limit, before)
+        else:
+            groups = threads.page(hub.db, u["id"], " AND ".join(where[1:]), args[1:], limit, before)
+        marks = ",".join("?" * len(groups))
+        rows = {r["id"]: r for r in hub.db.q(f"SELECT {MSG_COLS} FROM messages m WHERE m.id IN ({marks})", [g["id"] for g in groups])}
+        out = []
+        for g in groups:
+            s = msg_summary(rows[g["id"]])
+            s.update(seen=not g["unread"], flagged=g["flagged"],
+                     thread={"count": g["count"], "ids": g["ids"], "unread": g["unread"], "people": g["people"]})
+            out.append(s)
+        return web.json_response({"messages": out, "more": len(groups) == limit})
     if q.get("before_date"):
         where.append("(m.date < ? OR (m.date = ? AND m.id < ?))")
         bd = float(q["before_date"])
@@ -759,26 +786,62 @@ async def messages(request):
 async def search(request):
     hub: MailHub = request.app["hub"]
     u = user_of(request)
-    text = (request.query.get("q") or "").strip()
-    if not text:
+    q = request.query
+    text = (q.get("q") or "").strip()
+    who, after, before, attached = (q.get("from") or "").strip(), q.get("after"), q.get("before"), q.get("attachment") == "1"
+    # the same filters typed into the box: from:anna after:2026-11-01 before:2026-12 has:attachment
+
+    def typed(m):
+        nonlocal who, after, before, attached
+        key, value = m[1].lower(), m[2].strip('"')
+        if key == "from":
+            who = value
+        elif key == "after":
+            after = value
+        elif key == "before":
+            before = value
+        elif value.lower().startswith("att"):
+            attached = True
+        else:
+            return m[0]
+        return " "
+    text = re.sub(r'(?<!\S)(from|after|before|has):("[^"]+"|\S+)', typed, text, flags=re.I).strip()
+    where, args = ["a.user_id=?"], [u["id"]]
+    try:
+        for value, op in ((after, ">="), (before, "<")):
+            if value:
+                y, m, d = (int(x) for x in (value.split("-") + ["1", "1"])[:3])
+                where.append(f"m.date{op}?")
+                args.append(dt.datetime(y, m, d, tzinfo=LOCAL_TZ).timestamp())
+    except ValueError:
+        return jerr(400, "write dates like 2026-12-31")
+    if who:
+        like = "%" + who.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        where.append("(m.from_addr LIKE ? ESCAPE '\\' OR m.from_name LIKE ? ESCAPE '\\')")
+        args += [like, like]
+    if (q.get("account") or "").isdigit():
+        where.append("m.account_id=?")
+        args.append(int(q["account"]))
+    if attached:
+        where.append("m.has_att=1")
+    filtered = len(where) > 1
+    if (q.get("folder") or "").isdigit():
+        where.append("m.folder_id=?")
+        args.append(int(q["folder"]))
+    if not text and not filtered:
         return web.json_response({"messages": [], "more": False})
-    folder = request.query.get("folder")
-    extra, args = "", []
-    if folder and folder.isdigit():
-        extra = " AND m.folder_id=?"
-        args.append(int(folder))
+    frm = "messages m JOIN accounts a ON a.id=m.account_id"
     if len(text) >= 3:
-        phrase = '"' + text.replace('"', '""') + '"'
-        sql = (f"SELECT {MSG_COLS} FROM msg_fts JOIN messages m ON m.id=msg_fts.rowid JOIN accounts a ON "
-               f"a.id=m.account_id WHERE msg_fts MATCH ? AND a.user_id=?{extra} ORDER BY m.date DESC LIMIT 200")
-        rows = hub.db.q(sql, (phrase, u["id"], *args))
-    else:
+        frm = "msg_fts JOIN messages m ON m.id=msg_fts.rowid JOIN accounts a ON a.id=m.account_id"
+        where.append("msg_fts MATCH ?")
+        args.append('"' + text.replace('"', '""') + '"')
+    elif text:
         # 1-2 characters (common in Chinese) are below the trigram index: scan instead
-        like = f"%{text}%"
-        sql = (f"SELECT {MSG_COLS} FROM msg_fts JOIN messages m ON m.id=msg_fts.rowid JOIN accounts a ON "
-               f"a.id=m.account_id WHERE a.user_id=? AND (msg_fts.subject LIKE ? OR msg_fts.sender LIKE ? OR "
-               f"msg_fts.body LIKE ?){extra} ORDER BY m.date DESC LIMIT 200")
-        rows = hub.db.q(sql, (u["id"], like, like, like, *args))
+        frm = "msg_fts JOIN messages m ON m.id=msg_fts.rowid JOIN accounts a ON a.id=m.account_id"
+        where.append("(msg_fts.subject LIKE ? OR msg_fts.sender LIKE ? OR msg_fts.body LIKE ?)")
+        args += [f"%{text}%"] * 3
+    rows = await asyncio.to_thread(hub.db.q, f"SELECT {MSG_COLS} FROM {frm} WHERE {' AND '.join(where)} "
+                                             f"ORDER BY m.date DESC LIMIT 200", args)
     return web.json_response({"messages": [msg_summary(r) for r in rows], "more": False})
 
 
@@ -797,8 +860,119 @@ async def message(request):
         "attachments": [a for a in p.attachments if not a["inline"] or not p.html],
         "list_unsubscribe": str(msg.get("List-Unsubscribe", "") or "")[:500],
         "risk_reasons": json.loads(r["risk_note"]) if r["risk_note"] else [],
+        "has_invite": any(a["type"] == "text/calendar" or a["name"].lower().endswith(".ics") for a in p.attachments)
+                      and (r["risk"] or 0) < SUSPICIOUS,
     })
+    changes = hub.db.q("SELECT * FROM cal_events WHERE user_id=? AND message_id=? AND prev IS NOT NULL", (u["id"], r["id"]))
+    out["event_changes"] = [{"id": e["id"], "title": e["title"], "change": _change_of(e), "cancelled": e["status"] == "cancelled"}
+                            for e in changes if _change_of(e)]
+    # mail that looks like phishing gets no button: answering it only confirms the address
+    un = unsubscribe.options(msg) if (r["risk"] or 0) < SUSPICIOUS else None
+    if un:
+        out["unsubscribe"] = {"how": un["how"], "url": un["url"] if un["how"] == "link" else None,
+                              "done": unsubscribe.when(hub.db, u["id"], r["from_addr"])}
     return web.json_response(out)
+
+
+@routes.get("/api/messages/{id}/thread")
+async def message_thread(request):
+    """The whole conversation of a message, oldest first, the user's own answers included."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    ids = threads.members(hub.db, u["id"], r)[-200:]
+    rows = {x["id"]: x for x in hub.db.q(f"SELECT {MSG_COLS}, f.special FROM messages m JOIN folders f ON f.id=m.folder_id "
+                                         f"WHERE m.id IN ({','.join('?' * len(ids))})", ids)}
+    return web.json_response({"messages": [{**msg_summary(rows[i]), "folder_special": rows[i]["special"]}
+                                           for i in ids if i in rows]})
+
+
+@routes.post("/api/messages/{id}/unsubscribe")
+async def message_unsubscribe(request):
+    """Leaves the mailing list the way the mail says to (a web page is opened by the app instead)."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    if (r["risk"] or 0) >= SUSPICIOUS:
+        return jerr(409, "this message looks like phishing, so MailHub won't answer it")
+    un = unsubscribe.options((await parsed_of(hub, r)).msg)
+    if un is None:
+        return jerr(404, "this mail has no unsubscribe address")
+    a = _owned_account(hub, u, r["account_id"])
+    try:
+        if un["how"] == "one-click":
+            await asyncio.to_thread(unsubscribe.one_click, un["url"])
+        elif un["how"] == "mail":
+            w = hub.workers.get(a["id"])
+            if w is None:
+                return jerr(503, "account isn't running")
+            await asyncio.wrap_future(w.call(w.send, unsubscribe.mail(a, un["mailto"]), None))
+    except (smtplib.SMTPException, OSError, RuntimeError, msoauth.OAuthError) as e:
+        return jerr(502, str(e) if un["how"] == "one-click" else send_error(e, a))
+    unsubscribe.remember(hub.db, u["id"], r["from_addr"] or "", un["how"])
+    log.info("unsubscribed user %s from a list (%s)", u["id"], un["how"])
+    return web.json_response({"ok": True, "how": un["how"], "url": un.get("url") if un["how"] == "link" else None})
+
+
+async def _invite_of(hub, u, r):
+    if (r["risk"] or 0) >= SUSPICIOUS:
+        return None
+    p = await parsed_of(hub, r)
+    return await asyncio.to_thread(lambda: invites.find(p, hub.calendar._my_addrs(u["id"]), r["account_email"]))
+
+
+@routes.get("/api/messages/{id}/invite")
+async def message_invite(request):
+    """The invitation in a mail, the answer already given, and what else is in the calendar then."""
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    inv = await _invite_of(hub, u, r)
+    if inv is None:
+        return web.json_response({"invite": None})
+    out = {k: v for k, v in inv.items() if k not in ("event", "uid", "sequence", "occurrence")}
+    out["answer"] = invites.answered(hub.db, u["id"], inv)
+    out["past"] = inv["end"] < time.time() and not inv["repeats"]
+    try:
+        out["clashes"] = [] if out["past"] else await asyncio.wait_for(
+            asyncio.to_thread(invites.clashes, hub, u["id"], inv), 15)
+    except KeyError:
+        out["clashes"] = None      # no calendar connected
+    except (CalDAVError, asyncio.TimeoutError) as e:
+        log.info("clash check failed: %s", type(e).__name__)
+        out["clashes"] = None
+    return web.json_response({"invite": out})
+
+
+@routes.post("/api/messages/{id}/invite")
+async def message_invite_answer(request):
+    hub: MailHub = request.app["hub"]
+    u = user_of(request)
+    r = own_message(hub, u, int(request.match_info["id"]))
+    answer = (await request.json()).get("answer")
+    if answer not in invites.ANSWERS:
+        return jerr(400, "answer accepted, tentative or declined")
+    inv = await _invite_of(hub, u, r)
+    if inv is None:
+        return jerr(404, "there's no invitation to answer in this mail")
+    a = _owned_account(hub, u, r["account_id"])
+    w = hub.workers.get(a["id"])
+    if w is None:
+        return jerr(503, "account isn't running")
+    as_file = a["kind"] == "thunderbird"
+    try:
+        await asyncio.wrap_future(w.call(w.send, invites.reply(a, inv, answer, as_file), None))
+    except (smtplib.SMTPException, OSError, RuntimeError, msoauth.OAuthError) as e:
+        return jerr(502, send_error(e, a))
+    invites.remember(hub.db, u["id"], inv, answer)
+    log.info("user %s answered an invitation: %s", u["id"], answer)
+    note = None
+    try:   # the calendar follows the answer
+        await asyncio.to_thread(hub.calendar.follow_answer, u["id"], r["id"], "ics:" + inv["uid"], answer, bool(inv["occurrence"]))
+    except Exception as e:  # noqa: BLE001  the answer is sent either way
+        log.warning("calendar after an answer: %s: %s", type(e).__name__, e)
+        note = "The answer was sent, but the calendar couldn't be updated."
+    return web.json_response({"ok": True, "answer": answer, "as_file": as_file, "note": note})
 
 
 @routes.get("/api/messages/{id}/body")
@@ -1045,19 +1219,128 @@ async def send(request):
     problem = too_big(attached, a)  # before scheduling too: a refusal hours later is no use
     if problem:
         return jerr(413, problem)
+    draft = b.get("draft") if isinstance(b.get("draft"), dict) else None
     if b.get("send_at"):
         send_at = float(b["send_at"])
         if send_at > time.time() + 30:
             sid = await asyncio.to_thread(hub.scheduler.add, u["id"], a["id"], msg, reply_id, send_at)
+            _drop_draft(hub, u, draft)
             return web.json_response({"ok": True, "scheduled": sid, "send_at": send_at})
     w = hub.workers.get(a["id"])
     if w is None:
         return jerr(503, "account isn't running")
+    if draft is not None and b.get("undo_s"):
+        # undo send: it waits a few seconds as a hidden draft, and is a draft again if undone or if sending fails
+        wait = max(3.0, min(float(b["undo_s"]), UNDO_MAX_S))
+        try:
+            saved = hub.drafts.save(u["id"], {**draft, "account_id": a["id"]}, sending=True)
+        except KeyError:   # deleted on another device meanwhile
+            saved = hub.drafts.save(u["id"], {**draft, "id": None, "account_id": a["id"]}, sending=True)
+        except drafts.Conflict as e:
+            return jerr(409, str(e))
+        await asyncio.to_thread(hub.drafts.set_files, saved["id"], b.get("attachments") or [])
+        # held before it is due: nothing can send it without its draft attached
+        sid = await asyncio.to_thread(hub.scheduler.add, u["id"], a["id"], msg, reply_id, time.time() + wait, True)
+        hub.drafts.hold(u["id"], saved["id"], sid)
+        hub.scheduler.start()
+        return web.json_response({"ok": True, "undo": sid, "draft": saved["id"], "wait": wait})
     try:
         await asyncio.wrap_future(w.call(w.send, msg, reply_id))
     except (smtplib.SMTPException, OSError, RuntimeError, msoauth.OAuthError) as e:
         return jerr(502, send_error(e, a))
     log.info("sent mail from account %s", a["id"])
+    _drop_draft(hub, u, draft)
+    return web.json_response({"ok": True})
+
+
+def _drop_draft(hub, u, draft) -> None:
+    if draft and draft.get("id"):
+        try:
+            hub.drafts.delete(u["id"], int(draft["id"]))
+        except (KeyError, RuntimeError):
+            pass
+
+
+@routes.post("/api/send/{id}/undo")
+async def send_undo(request):
+    hub: MailHub = request.app["hub"]
+    did = hub.scheduler.undo(user_of(request)["id"], int(request.match_info["id"]))
+    return web.json_response({"ok": True, "draft": did}) if did else jerr(409, "too late, it has already been sent")
+
+
+# ====================================================================== drafts
+@routes.get("/api/drafts")
+async def drafts_list(request):
+    hub: MailHub = request.app["hub"]
+    return web.json_response({"drafts": hub.drafts.list(user_of(request)["id"])})
+
+
+@routes.post("/api/drafts")
+async def drafts_save(request):
+    """Creates a draft, or saves over one (id, and rev as last seen: 409 if another device saved it since)."""
+    hub: MailHub = request.app["hub"]
+    try:
+        return web.json_response(hub.drafts.save(user_of(request)["id"], await request.json()))
+    except KeyError:
+        return jerr(404, "draft not found")
+    except drafts.Conflict as e:
+        return jerr(409, str(e))
+
+
+@routes.get("/api/drafts/{id}")
+async def drafts_get(request):
+    hub: MailHub = request.app["hub"]
+    try:
+        return web.json_response(hub.drafts.get(user_of(request)["id"], int(request.match_info["id"])))
+    except KeyError:
+        return jerr(404, "draft not found")
+
+
+@routes.delete("/api/drafts/{id}")
+async def drafts_delete(request):
+    hub: MailHub = request.app["hub"]
+    try:
+        hub.drafts.delete(user_of(request)["id"], int(request.match_info["id"]))
+    except KeyError:
+        return jerr(404, "draft not found")
+    except drafts.Conflict as e:
+        return jerr(409, str(e))
+    return web.json_response({"ok": True})
+
+
+@routes.post("/api/drafts/{id}/files")
+async def drafts_add_file(request):
+    hub: MailHub = request.app["hub"]
+    u, b = user_of(request), await request.json()
+    try:
+        return web.json_response(await asyncio.to_thread(hub.drafts.add_file, u["id"], int(request.match_info["id"]),
+                                                         b.get("name"), b.get("type"), b["data"]))
+    except KeyError:
+        return jerr(404, "draft not found")
+    except ValueError as e:
+        return jerr(413, str(e))
+
+
+@routes.get("/api/drafts/{id}/files/{fid}")
+async def drafts_get_file(request):
+    hub: MailHub = request.app["hub"]
+    try:
+        r = hub.drafts.file(user_of(request)["id"], int(request.match_info["id"]), int(request.match_info["fid"]))
+    except KeyError:
+        return jerr(404, "file not found")
+    from urllib.parse import quote
+    # always a download, whatever the file claims to be
+    return web.Response(body=r["data"], content_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(r['name'])}", "X-Content-Type-Options": "nosniff"})
+
+
+@routes.delete("/api/drafts/{id}/files/{fid}")
+async def drafts_drop_file(request):
+    hub: MailHub = request.app["hub"]
+    try:
+        hub.drafts.drop_file(user_of(request)["id"], int(request.match_info["id"]), int(request.match_info["fid"]))
+    except KeyError:
+        return jerr(404, "file not found")
     return web.json_response({"ok": True})
 
 
@@ -1208,7 +1491,41 @@ async def scheduled_action(request):
 # ====================================================================== calendar (meetings and reservations from mail)
 def _cal_json(r) -> dict:
     return {k: r[k] for k in ("id", "message_id", "source", "kind", "title", "start", "end", "all_day", "location",
-                              "status", "error", "created", "alert")}
+                              "status", "error", "created", "alert")} | {"change": _change_of(r)}
+
+
+def _change_of(r) -> str | None:
+    """What a later mail changed, while it can be undone."""
+    if not r["prev"] or r["status"] not in ("added", "cancelled"):
+        return None
+    return change_text(json.loads(r["prev"]), None if r["status"] == "cancelled" else dict(r))
+
+
+@routes.get("/api/trips")
+async def trips_list(request):
+    hub: MailHub = request.app["hub"]
+    return web.json_response({"trips": await asyncio.to_thread(trips.trips, hub.db, user_of(request)["id"])})
+
+
+@routes.get("/api/calendar/events/{id}")
+async def calendar_event(request):
+    """One event MailHub keeps (the phone asks for it to fill in a notification about a change)."""
+    hub: MailHub = request.app["hub"]
+    r = hub.db.one("SELECT * FROM cal_events WHERE id=? AND user_id=?", (int(request.match_info["id"]), user_of(request)["id"]))
+    return web.json_response(_cal_json(r)) if r else jerr(404, "event not found")
+
+
+@routes.post("/api/calendar/events/{id}/revert")
+async def calendar_revert(request):
+    """Undo of a change (or cancellation) a later mail made."""
+    hub: MailHub = request.app["hub"]
+    try:
+        done = await asyncio.to_thread(hub.calendar.revert, user_of(request)["id"], int(request.match_info["id"]))
+    except KeyError as e:
+        return jerr(404, str(e).strip("'"))
+    except CalDAVError as e:
+        return jerr(502, str(e))
+    return web.json_response({"ok": True, **done})
 
 
 @routes.get("/api/calendar/events")

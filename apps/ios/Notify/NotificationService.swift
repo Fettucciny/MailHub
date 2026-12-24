@@ -1,6 +1,8 @@
 import Foundation
 import UserNotifications
 
+private struct ChangedEvent: Decodable { let title: String; let status: String?; let change: String? }
+
 /// Runs on the phone before iOS shows a MailHub push. The push itself says only "New mail" (so Apple never
 /// carries a sender or subject); here we ask the MailHub server for them and rewrite the notification.
 /// If the server can't be reached in time (away from home without the public address), "New mail" shows.
@@ -29,6 +31,17 @@ final class NotificationService: UNNotificationServiceExtension {
                         content.title = place
                         content.body = items.prefix(4).map { "\($0.from): \($0.subject)" }.joined(separator: "\n")
                     }
+                }
+                finish()
+            }
+            return
+        }
+        // A later mail moved or cancelled an event: which, and what changed
+        if let event = (request.content.userInfo["event"] as? NSNumber)?.intValue {
+            task = Task {
+                if let e: ChangedEvent = try? await SharedStore.get("api/calendar/events/\(event)", timeout: 20), let change = e.change {
+                    content.title = (e.status == "cancelled" ? "Cancelled: " : "Changed: ") + e.title
+                    content.body = change
                 }
                 finish()
             }
