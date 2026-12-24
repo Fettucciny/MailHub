@@ -23,10 +23,28 @@ class TooLong(ValueError):
     """The request doesn't fit the model's context; retrying won't help."""
 
 
-def chat(messages: list[dict], max_tokens: int = 700, temperature: float = 0.0, timeout: float = 300) -> dict:
-    """One chat completion. Returns {"text", "prompt_tokens", "tokens", "seconds"}."""
-    body = json.dumps({"model": "assistant", "messages": messages, "max_tokens": max_tokens,
-                       "temperature": temperature}).encode()
+def text(limit: int) -> dict:
+    return {"type": "string", "maxLength": limit}
+
+
+def nullable(kind: dict) -> dict:
+    return {"anyOf": [kind, {"type": "null"}]}
+
+
+def fields(**props) -> dict:
+    """The JSON schema of an object with exactly these fields, written in this order."""
+    return {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+
+def chat(messages: list[dict], max_tokens: int = 700, temperature: float = 0.0, timeout: float = 300,
+         schema: dict | None = None) -> dict:
+    """One chat completion. Returns {"text", "prompt_tokens", "tokens", "seconds"}. With a JSON schema the server
+    lets the model write nothing else: left free, it dropped the last bracket whenever a list had two entries
+    (2026-12-24, 20 of 20 mails with two meetings) and the whole answer was lost."""
+    req = {"model": "assistant", "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
+    if schema:
+        req["response_format"] = {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}
+    body = json.dumps(req).encode()
     req = urllib.request.Request(LLM_URL + "/v1/chat/completions", data=body,
                                  headers={"Content-Type": "application/json"})
     try:

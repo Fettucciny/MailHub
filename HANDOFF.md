@@ -134,6 +134,20 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
   the quote separately as context ("their events were handled already"). The prompt also counts an invitation to
   a group member's own occasion (a defense, a talk, a farewell) as the recipient's event even when coming is
   optional. Checked on the real mail (dry run, live model) and in `cal_test.py` (36/36).
+  **Dates and lost answers (2026-12-24, the user asked why the model makes so many mistakes):**
+  - The model can't work out weekdays (it mostly uses 2025's calendar). `date_list` puts three weeks of dates before
+    the mail, the answer starts with the mail's own words (`when_in_mail`), and `days_off` moves the event to the
+    weekday those words name. Made-up mails with dates like "next Tuesday": 33 of 60 right before, 118 of 120 after.
+  - Every answer has a JSON schema (`llm.chat(schema=…)`, llama.cpp enforces it). Left free, the model dropped the
+    last bracket whenever a list had two entries, and the whole answer was lost (20 of 20 mails with two meetings).
+    Give any new question a schema, with the reason before the verdict (`urgency.ANSWER` too).
+  - `event_tz`: a meeting mail in Chinese is no longer read in Shanghai's time only because of its language.
+  - Tried and rejected: a second pass where the model checks its own answer (38 of 60, 5 times slower, sometimes
+    removes right events) and thinking switched on (~30 s a mail, often no answer). Narrow questions (`WHICH`,
+    `FLIGHTS`, `MOVES`) and checks in code work.
+  - The junk review (`spam.py`) still answers without a schema, verdict first: the variants didn't improve it. Most
+    of its wrong calls come from `place()` sending promotions from never-read senders to Junk.
+  - `tools/dates_test.py` (no model) covers the checks in code.
 - `risk.py`: **phishing check** per message (`messages.risk`, `risk_note`; computed after the spam decision,
   backfilled once for cached recent mail at start). ≥ `SUSPICIOUS` (3): reader banner, links rewritten to
   `data-blocked-href` (`/body?links=1` enables), attachment download confirm, and the calendar agent **never
