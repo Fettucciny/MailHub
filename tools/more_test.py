@@ -101,6 +101,7 @@ with Progress("MailHub new feature tests", total=7, unit="parts") as job:
     # ---------------------------------------------------------------- mails for the rest
     job.update(2, message="invitations")
     print(ssh("docker rm -f MailHub-TestCal >/dev/null 2>&1; docker run -d --name MailHub-TestCal --net=bridge "
+              "-l net.unraid.docker.icon=https://raw.githubusercontent.com/Fettucciny/MailHub/main/server/icons/mailhub-testcal.png "
               "-p 172.17.0.1:5232:5232 -e RADICALE_CONFIG=/etc/radicale/config tomsquest/docker-radicale:latest >/dev/null "
               "&& sleep 6 && docker exec MailHub-TestCal sh -c 'printf \"[auth]\\ntype = none\\n[server]\\nhosts = 0.0.0.0:5232\\n"
               "[storage]\\nfilesystem_folder = /data/collections\\n\" > /config/config' && docker restart MailHub-TestCal "

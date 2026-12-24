@@ -240,11 +240,13 @@ manga-ocr 1.0 GB (on demand) + Sakura 3.4 GB (22 of 29 layers on the GPU, ~29 to
   autostart switches), not from Docker's restart policy. `MailHub-Spam` and `MailHub-Server` were
   added on 2026-12-02 (backup of the old list: `appdata/mailhub/unraid-autostart.bak-20261202`).
   Order now: Assistant, Spam, Thunderbird, Bridge, Server. The test containers are not on it.
-- Docker tab: the four live containers sit in a FolderView3 folder **MailHub** (`/boot/config/plugins/folder.view3/docker.json`,
+- Docker tab: all MailHub containers, the test ones too (since 2026-12-24; the folder's regex `^MailHub-` takes in
+  recreated and new ones), sit in a FolderView3 folder **MailHub** (`/boot/config/plugins/folder.view3/docker.json`,
   created 2026-12-02 through the plugin's `updateFolder`; backup `docker.json.bak-mailhub`). Icons:
   `server/icons/*.png` (drawn by `tools/make_docker_icons.py`), loaded from the public repo's raw URLs
   (templates `<Icon>` + `net.unraid.docker.icon` labels in `deploy.sh`). Unraid caches icons in
-  `/var/lib/docker/unraid/images/<name>-icon.png`: delete those to make it re-fetch.
+  `/var/lib/docker/unraid/images/<name>-icon.png`: delete those to make it re-fetch. The test containers' icons are
+  purple; their labels are in `tools/test_reset.sh`, `test_tb.sh` and the calendar tests.
 - Test containers are created by `tools/test_reset.sh` / `tools/test_tb.sh` and can be removed between test
   sessions (`docker rm -f MailHub-Test MailHub-TestMail MailHub-TestTB MailHub-TestBridge MailHub-TestCal`). Remove dangling
   images after deploys (`docker image prune -f`; each deploy leaves the old image behind).

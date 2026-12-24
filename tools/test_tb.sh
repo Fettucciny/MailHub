@@ -48,14 +48,14 @@ user_pref("signon.rememberSignons", true);
 EOF
 } > $A/test-tb/profile/user.js
 chown -R 99:100 $A/test-tb $A/test-bridge
-docker run -d --name MailHub-TestBridge --net=bridge -e MAILHUB_EXT_URL=ws://172.17.0.1:8781/ext \
+docker run -d --name MailHub-TestBridge --net=bridge -l net.unraid.docker.icon=https://raw.githubusercontent.com/Fettucciny/MailHub/main/server/icons/mailhub-test.png -e MAILHUB_EXT_URL=ws://172.17.0.1:8781/ext \
   -p 172.17.0.1:8780:8790 -p 172.17.0.1:8781:8791 -v $A/test-bridge:/data -v $A/test-tb/profile/extensions:/xpi \
   local/mailhub-bridge:latest >/dev/null
 sleep 3
-docker run -d --name MailHub-TestTB --net=bridge --shm-size=512m -e USER_ID=99 -e GROUP_ID=100 -e KEEP_APP_RUNNING=1 \
+docker run -d --name MailHub-TestTB --net=bridge -l net.unraid.docker.icon=https://raw.githubusercontent.com/Fettucciny/MailHub/main/server/icons/mailhub-test.png --shm-size=512m -e USER_ID=99 -e GROUP_ID=100 -e KEEP_APP_RUNNING=1 \
   -e TZ=America/Chicago -v $A/test-tb:/config jlesage/thunderbird:latest >/dev/null
 docker rm -f MailHub-Test >/dev/null 2>&1
-docker run -d --name MailHub-Test --net=bridge -e MAILHUB_TEST_INSECURE_HOSTS=172.17.0.1 -e MAILHUB_EMBED_URL=http://172.17.0.1:8794 \
+docker run -d --name MailHub-Test --net=bridge -l net.unraid.docker.icon=https://raw.githubusercontent.com/Fettucciny/MailHub/main/server/icons/mailhub-test.png -e MAILHUB_TEST_INSECURE_HOSTS=172.17.0.1 -e MAILHUB_EMBED_URL=http://172.17.0.1:8794 \
   -e MAILHUB_BRIDGE_URL=http://172.17.0.1:8780 -e MAILHUB_LOG=DEBUG -p 8795:8080 -v $A/test:/data \
   -v $A/testweb:/app/web/test:ro -v $A/test-bridge:/bridge:ro local/mailhub-server:latest >/dev/null
 docker exec MailHub-TestTB apk add --no-cache xdotool >/dev/null 2>&1 || echo "xdotool install failed"
