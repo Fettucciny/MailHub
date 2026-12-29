@@ -117,6 +117,8 @@ DeskWidget runs there (it keeps a hidden Outlook running); otherwise MailHub say
 - **Conversations**: the list shows a mail and its replies (yours too) as one row with a count. The newest is open,
   the others are folded around it. Archive and Delete on the row cover the whole conversation; **⋯ → Delete only this
   message** takes one. Off in Settings → Profile (on the iPhone: Settings), per device.
+- **The email chain while you reply**: tick **Show the whole email chain** in a reply to read the conversation's other
+  mails there. Only you see it: what's sent is still your text and the quoted original. Remembered per device.
 - **Drafts** save themselves to the server while you write, attachments included, and show up under *Drafts* on every
   device. Closing the window keeps the draft; **Discard** deletes it.
 - **Undo send**: a mail goes out 10 seconds after Send. **Undo** reopens it as it was. If a mail can't be sent, it comes

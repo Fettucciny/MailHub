@@ -73,11 +73,13 @@ at 466 × 678 pt.
 
 - When the phone is unfolded while MailHub is open (`unfoldEffect` in `ScreenLayout.swift`): the page opens out from
   the middle (scale 0.94 → 1, spring 0.55 s, bounce 0.16) and a soft ivory-and-gold light runs from the crease to
-  both edges and fades (0.8 s). The system animates the buttons into the bar at the same time; don't add a second
+  both edges and fades (0.8 s). The light follows the crease, which runs along the short side: up and down when the
+  phone is held sideways, across when it's upright. The system animates the buttons into the bar at the same time; don't add a second
   animation for them.
 - Folding needs no effect of ours: the system moves the bars back.
 - Reduce Motion: no scale, no light.
-- Not at launch: only a real change from the outer to the inner screen counts.
+- Not at launch, and not on rotation: only a real change from the outer to the inner screen counts. Measure the whole
+  window (`.ignoresSafeArea()`): without the bars or the keyboard the inner screen's short side falls under 560.
 
 ## Rule 6: the look
 

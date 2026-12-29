@@ -30,6 +30,15 @@ fetch("/api/login", {method: "POST", headers: {"X-MailHub": "1", "Content-Type":
     ppl.value = "jsmith@uni.test, jamal@uni.test";
     ppl.dispatchEvent(new w.Event("change"));
     await sleep(2500);
+  } else if (scene === "chain") {   // needs the conversation tools/more_test.py sends
+    [...d.querySelectorAll(".msg")].find((x) => x.textContent.includes("Paint colours")).click();
+    await sleep(2000);
+    click(".reader-bar .icon-btn", "Reply");
+    await sleep(1500);
+    d.querySelector(".quoted-toggle input").click();
+    await sleep(1500);
+    d.querySelector(".modal .conv-row").click();
+    await sleep(1500);
   } else if (scene === "suggest" || scene === "later") {
     click(".nav .compose");
     await sleep(800);

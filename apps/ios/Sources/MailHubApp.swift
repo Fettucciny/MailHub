@@ -310,6 +310,9 @@ struct MainTabs: View {
                         screen = kind
                     }
             }
+            // the whole window: without its bars (or the keyboard) the inner screen held sideways measured as the
+            // outer one, and turning it back counted as an unfold
+            .ignoresSafeArea()
         }
     }
 }

@@ -65,6 +65,7 @@ struct ComposeView: View {
     @State private var ready = false
     @State private var lastSaved = ""
     @State private var askClose = false
+    @AppStorage("composeChain") private var showChain = false
 
     private enum Field: Hashable { case to, cc, bcc, subject, body }
 
@@ -127,6 +128,7 @@ struct ComposeView: View {
                 }
                 .silkRows()
                 attachments.silkRows()
+                chain.silkRows()
                 if let error {
                     Section { Text(error).foregroundStyle(.red) }
                     .silkRows()
@@ -178,6 +180,18 @@ struct ComposeView: View {
             }
         }
         .interactiveDismissDisabled(ready && fingerprint != lastSaved || keeper.id != nil || sending)
+    }
+
+    /// While answering: the rest of the conversation, to read.
+    @ViewBuilder private var chain: some View {
+        if let sourceId, mode == "reply" || mode == "replyall" {
+            Section {
+                Toggle("Show the whole email chain", isOn: $showChain.animation(.smooth)).tint(Theme.seal)
+                if showChain { EmailChain(messageId: sourceId) }
+            } footer: {
+                if showChain { Text("Only you see this. It isn't added to your reply.") }
+            }
+        }
     }
 
     private var attachments: some View {

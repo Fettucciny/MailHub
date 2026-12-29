@@ -20,7 +20,8 @@ enum ScreenKind: Equatable {
 
 // ------------------------------------------------------------------ unfold animation
 // Each time the phone is unfolded the page opens out from the middle (0.94 → 1 with a soft spring) and a light runs
-// from the crease to both edges, while the system moves the tabs into the reserved bar. Off with Reduce Motion.
+// from the crease (whichever way the phone is held) to both edges, while the system moves the tabs into the reserved
+// bar. Off with Reduce Motion.
 
 extension View {
     func unfoldEffect(trigger: Int, enabled: Bool) -> some View {
@@ -46,25 +47,29 @@ struct UnfoldEffect: ViewModifier {
     }
 }
 
-/// A soft vertical light at the crease that widens to both edges and fades, each time `trigger` changes.
+/// A soft light along the crease that widens to both edges and fades, each time `trigger` changes. The crease runs
+/// along the inner screen's short side: up and down when the phone is held sideways, across when it's upright.
 struct CreaseLight: View {
     let trigger: Int
 
     var body: some View {
-        LinearGradient(colors: [.clear, Theme.ivory.opacity(0.28), Theme.gold.opacity(0.18), .clear],
-                       startPoint: .leading, endPoint: .trailing)
-            .keyframeAnimator(initialValue: CGFloat(1), trigger: trigger) { light, t in
-                light
-                    .scaleEffect(x: max(0.02, t), y: 1, anchor: .center)
-                    .opacity(Double(1 - t))
-            } keyframes: { _ in
-                KeyframeTrack {
-                    MoveKeyframe(0)
-                    CubicKeyframe(1, duration: 0.8)
+        GeometryReader { geo in
+            let sideways = geo.size.width > geo.size.height
+            LinearGradient(colors: [.clear, Theme.ivory.opacity(0.28), Theme.gold.opacity(0.18), .clear],
+                           startPoint: sideways ? .leading : .top, endPoint: sideways ? .trailing : .bottom)
+                .keyframeAnimator(initialValue: CGFloat(1), trigger: trigger) { light, t in
+                    light
+                        .scaleEffect(x: sideways ? max(0.02, t) : 1, y: sideways ? 1 : max(0.02, t), anchor: .center)
+                        .opacity(Double(1 - t))
+                } keyframes: { _ in
+                    KeyframeTrack {
+                        MoveKeyframe(0)
+                        CubicKeyframe(1, duration: 0.8)
+                    }
                 }
-            }
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

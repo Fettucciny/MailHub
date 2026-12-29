@@ -176,6 +176,47 @@ struct ConversationRow: View {
     }
 }
 
+/// Every mail of the conversation, newest first, to read while answering one of them (which starts open).
+struct EmailChain: View {
+    let messageId: Int
+    @State private var messages: [MessageSummary]?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let error { Text(error).font(.footnote).foregroundStyle(.red) }
+            if messages == nil && error == nil { ProgressView() }
+            ForEach(messages ?? []) { ChainMail(message: $0, open: $0.id == messageId) }
+        }
+        .frame(maxWidth: .infinity)
+        .task {
+            do {
+                messages = try await API.get("api/messages/\(messageId)/thread", as: ConversationPage.self).messages.reversed()
+            } catch {
+                if !Task.isCancelled { self.error = "Couldn't load the email chain: " + error.localizedDescription }
+            }
+        }
+    }
+}
+
+private struct ChainMail: View {
+    let message: MessageSummary
+    @State var open: Bool
+    @State private var height: CGFloat = 120
+    @State private var ready = false
+
+    var body: some View {
+        Button { withAnimation(.smooth) { open.toggle() } } label: { ConversationRow(message: message) }
+            .buttonStyle(.plain)
+        if open {
+            MailBody(messageId: message.id, links: message.suspicious != true, height: $height, ready: $ready)
+                .frame(height: height)
+                .padding(8)
+                .background(Color.white, in: .rect(cornerRadius: 12))
+        }
+    }
+}
+
 // ------------------------------------------------------------------ search filters
 struct SearchFilters: Equatable {
     var from = ""

@@ -582,8 +582,7 @@ function renderReader(m) {
   for (const c of m.event_changes || []) parts.push(changeNote(c));
   if (m.has_invite) { const box = h("div", {}); parts.push(box); inviteCard(m, box); }
   if (m.spam_note && !m.spam_note.startsWith("suggest")) parts.push(h("div", { class: "spam-note" }, "MailHub spam filter: ", m.spam_note.replace(/^\w+: /, (s) => s.startsWith("rescue") ? "rescued from junk because " : s.startsWith("returned") ? "" : "moved to junk because ")));
-  const frame = h("iframe", { class: "mail-frame", sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
-    referrerpolicy: "no-referrer", src: `/api/messages/${m.id}/body`, title: "Message" });
+  const frame = mailFrame(m.id);
   if (m.suspicious) {
     const btn = h("button", { class: "btn", onclick: () => {
       if (!confirm("Enable the links in this message? Only do this if you're sure it's genuine.")) return;
@@ -599,7 +598,6 @@ function renderReader(m) {
       onclick: (e) => { if (m.suspicious && !confirm(`${a.name} comes from a suspicious message. Download it anyway?`)) e.preventDefault(); } },
       icon("clip"), h("span", { class: "n" }, a.name), h("span", { class: "s" }, fmtSize(a.size))))));
   }
-  frame.addEventListener("load", () => fitFrame(frame));
   parts.push(h("div", { class: "frame-wrap" }, frame), h("div", { class: "conv new" }));
   $reader.replaceChildren(...parts);
   drawConv();
@@ -661,6 +659,13 @@ async function inviteCard(m, box) {
   draw();
 }
 
+function mailFrame(id) {
+  const frame = h("iframe", { class: "mail-frame", sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
+    referrerpolicy: "no-referrer", src: `/api/messages/${id}/body`, title: "Message" });
+  frame.addEventListener("load", () => fitFrame(frame));
+  return frame;
+}
+
 function fitFrame(frame) {
   try {
     const doc = frame.contentDocument;
@@ -673,11 +678,11 @@ function fitFrame(frame) {
     const fit = () => {
       if (busy) return;
       busy = true;
-      const keep = $reader.scrollTop;
+      const box = frame.closest(".modal-body") || $reader, keep = box.scrollTop;
       frame.style.height = "200px";
       const want = Math.max(200, doc.documentElement.scrollHeight, doc.body?.scrollHeight || 0);
       frame.style.height = want + "px";
-      $reader.scrollTop = keep;
+      box.scrollTop = keep;
       requestAnimationFrame(() => { busy = false; });
     };
     fit();
@@ -833,6 +838,7 @@ async function compose({ mode, msg, to, draft }) {
     // <style>/<link>/<base> would restyle or redirect the whole app page, so the quote keeps inline styles only
     quoted.append(inertNodes(mode === "forward" ? q.forward_html : q.reply_html));
   }
+  const chainBox = msg && mode !== "forward" ? emailChain(msg.id) : null;
   const files = d ? d.files.map((f) => ({ ...f, fid: f.id })) : []; // File objects, or a draft's files still on the server
   const chips = h("div", { class: "chips" });
   const fwdAtts = mode === "forward" && q?.attachments?.length;
@@ -906,7 +912,7 @@ async function compose({ mode, msg, to, draft }) {
         h("button", { class: "icon-btn", onclick: cmd("insertUnorderedList"), title: "List" }, "• List"),
         h("button", { class: "icon-btn", onclick: () => { const u = prompt("Link address"); if (u) cmd("createLink", u)(); }, title: "Link" }, "Link"),
         h("button", { class: "icon-btn", onclick: () => fileIn.click(), title: "Attach" }, icon("clip"), "Attach"), fileIn),
-      chips, tooBig, editor, quoted),
+      chips, tooBig, editor, chainBox, quoted),
     h("div", { class: "modal-foot" }, err, saved, h("div", { class: "spacer" }),
       h("button", { class: "btn", onclick: () => discard() }, "Discard"), laterBtn, sendBtn)));
   if (d?.error) err.textContent = `Not sent: ${d.error}`;
@@ -1045,6 +1051,31 @@ async function compose({ mode, msg, to, draft }) {
       } else toast("Sent");
     } catch (e) { err.textContent = e.message; sendBtn.textContent = "Send"; busy = false; checkSize(); }
   }
+}
+
+// The conversation's other mails, newest first, to read while answering (the answered one is quoted below the text).
+// Never part of what is sent.
+function emailChain(id) {
+  const list = h("div", { class: "conv" });
+  const row = (x) => {
+    let frame = null;
+    const el = h("div", { class: "conv-row", onclick: () => { if (frame) { frame.remove(); frame = null; } else el.after(frame = mailFrame(x.id)); } }, avatar(x.from_name, x.from, "av sm"),
+      h("b", {}, x.folder_special === "sent" ? "Me" : x.from_name || x.from), h("span", { class: "snip" }, x.snippet || x.subject), h("span", { class: "date" }, fmtDate(x.date)));
+    return el;
+  };
+  const show = async () => {
+    localStorage.composeChain = tick.checked ? "1" : "0";
+    list.replaceChildren();
+    if (!tick.checked) return;
+    let rows;
+    try { rows = (await api("GET", `/api/messages/${id}/thread`)).messages.filter((x) => x.id !== id).reverse().map(row); }
+    catch (e) { rows = [h("div", { class: "help" }, `Couldn't load the email chain: ${e.message}`)]; }
+    if (!tick.checked) return;
+    list.replaceChildren(...(rows.length ? rows : [h("div", { class: "help" }, "No other emails in this chain.")]));
+  };
+  const tick = h("input", { type: "checkbox", checked: localStorage.composeChain === "1", onchange: show });
+  show();
+  return h("div", {}, h("label", { class: "quoted-toggle" }, tick, " Show the whole email chain (only you see it)"), list);
 }
 
 // To/Cc/Bcc: suggestions from your own mail for the name or address being typed (after the last comma)
