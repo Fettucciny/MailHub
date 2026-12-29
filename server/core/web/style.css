@@ -338,7 +338,10 @@ select option { background: var(--popup); }
 .cal-col.today { background-color: rgba(214, 64, 58, .08); }
 .cal-now { background: var(--seal); }
 .cal-ev { background: color-mix(in srgb, var(--c) 30%, var(--popup)); }
-.editor, .quoted { color: var(--text); }
+/* what you write and the quoted mail sit on white, as the mail will be read (quotes bring their own dark text) */
+.editor, .quoted { --line: #d5d0d8; color-scheme: light; background: #fff; color: #1f1f1f; padding: 12px 14px; border-radius: 8px; }
+.editor { margin-top: 8px; }
+.editor a, .quoted a { color: #0b57d0; }
 .risk-note { background: rgba(255, 107, 94, .12); }
 .brand img { border-radius: 6px; }
 
